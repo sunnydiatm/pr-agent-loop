@@ -1,3 +1,4 @@
+import ast
 import os
 import py_compile
 import re
@@ -30,10 +31,98 @@ Rules:
 - Never use "file_path", "filename", "patch", "changes", "diff", or line-by-line hunk operations.
 - "new_content" must contain the ENTIRE updated file from first line to last line, never a partial snippet or diff hunk.
 - Preserve valid syntax, indentation, and control flow (such as matching if/else blocks and function definitions).
+- Make minimal, targeted changes to address the review feedback without reformatting unrelated code.
 - Only include files in "file_patches" that directly need updates to address the review feedback.
 - Do not wrap the JSON in markdown code fences or return a JSON schema.
 """
 
+
+_DOCSTRING_HEADERS = (
+    "args:",
+    "arguments:",
+    "returns:",
+    "return:",
+    "raises:",
+    "yields:",
+    "example:",
+    "examples:",
+    "note:",
+    "notes:",
+)
+
+
+def _repair_syntax_error(content: str, lineno: int) -> str | None:
+    """
+    Deterministically fix common small-model SyntaxError patterns around `lineno`
+    (such as unclosed '{' in f-strings or unquoted docstring headers).
+    """
+    if lineno < 1:
+        return None
+
+    has_trailing_newline = content.endswith("\n")
+    lines = content.splitlines()
+    if lineno > len(lines):
+        return None
+
+    idx = lineno - 1
+    line = lines[idx]
+    stripped = line.strip()
+    indent = line[: len(line) - len(line.lstrip(" \t"))]
+
+    candidates: list[str] = []
+
+    # Case 1: Stray docstring section header like "Args:" or "Returns:"
+    if stripped.lower() in _DOCSTRING_HEADERS:
+        trial = list(lines)
+        trial[idx] = f"{indent}# {stripped}"
+        candidates.append("\n".join(trial) + ("\n" if has_trailing_newline else ""))
+
+    # Case 2: Unclosed '{' or quote on the offending line
+    open_braces = line.count("{") - line.count("}")
+    if open_braces > 0:
+        trial = list(lines)
+        fixed_line = line.rstrip() + ("}" * open_braces)
+        if fixed_line.count("'") % 2 == 1 and '"' not in fixed_line:
+            fixed_line += "'"
+        elif fixed_line.count('"') % 2 == 1 and "'" not in fixed_line:
+            fixed_line += '"'
+        trial[idx] = fixed_line
+        candidates.append("\n".join(trial) + ("\n" if has_trailing_newline else ""))
+
+    for candidate_text in candidates:
+        try:
+            ast.parse(candidate_text)
+            return candidate_text
+        except SyntaxError:
+            continue
+
+    return None
+
+
+def _compile_or_repair_python(target: Path) -> bool:
+    """Compile a .py file, attempting deterministic IndentationError/SyntaxError repair."""
+    try:
+        py_compile.compile(str(target), doraise=True)
+        return True
+    except py_compile.PyCompileError as exc:
+        err = exc.exc_value
+        if isinstance(err, SyntaxError) and err.lineno:
+            original_text = target.read_text()
+            repaired: str | None = None
+            if isinstance(err, IndentationError):
+                repaired = _repair_indentation_error(original_text, err.lineno)
+            else:
+                repaired = _repair_syntax_error(original_text, err.lineno)
+
+            if repaired is not None:
+                target.write_text(repaired)
+                py_compile.compile(str(target), doraise=True)
+                print(
+                    f"[fixer] Repaired {type(err).__name__} on line {err.lineno} "
+                    f"in {target.name} deterministically."
+                )
+                return True
+        raise
 
 def _normalize_new_content(raw_content: str) -> str:
     """Clean stray leading newlines/indentation on line 1 before dedenting."""
@@ -43,6 +132,98 @@ def _normalize_new_content(raw_content: str) -> str:
         lines[0] = lines[0].lstrip(" \t")
         cleaned = "\n".join(lines) + ("\n" if cleaned.endswith("\n") else "")
     return textwrap.dedent(cleaned)
+
+
+def _repair_indentation_error(content: str, lineno: int, max_steps: int = 8) -> str | None:
+    """
+    Deterministically adjust indentation around `lineno` in memory to clear an IndentationError.
+    Returns repaired content if `ast.parse` succeeds, otherwise None.
+    """
+    if lineno < 1:
+        return None
+
+    has_trailing_newline = content.endswith("\n")
+    base_lines = content.splitlines()
+    if lineno > len(base_lines):
+        return None
+
+    def _indent_len(line: str) -> int:
+        return len(line) - len(line.lstrip(" "))
+
+    def _set_indent(line: str, spaces: int) -> str:
+        spaces = max(0, (spaces // 4) * 4)
+        return (" " * spaces) + line.lstrip(" ")
+
+    # Find nearest non-empty line above `lineno` as a reference indent
+    prev_indent = 0
+    for idx in range(lineno - 2, -1, -1):
+        if base_lines[idx].strip():
+            prev_indent = _indent_len(base_lines[idx])
+            break
+
+    candidate_indents = sorted(
+        {
+            0,
+            4,
+            8,
+            12,
+            16,
+            prev_indent,
+            max(0, prev_indent - 4),
+            prev_indent + 4,
+        }
+    )
+
+    for spaces in candidate_indents:
+        trial_lines = list(base_lines)
+        target_line = trial_lines[lineno - 1]
+        if not target_line.strip():
+            continue
+        trial_lines[lineno - 1] = _set_indent(target_line, spaces)
+        candidate_text = "\n".join(trial_lines) + ("\n" if has_trailing_newline else "")
+        try:
+            ast.parse(candidate_text)
+            return candidate_text
+        except SyntaxError:
+            continue
+
+    # If single-line adjustment wasn't enough, step back up to `max_steps` lines
+    trial_lines = list(base_lines)
+    for offset in range(1, min(max_steps, lineno) + 1):
+        idx = lineno - offset
+        if trial_lines[idx].strip():
+            current = _indent_len(trial_lines[idx])
+            for target_spaces in (0, 4, 8, prev_indent, max(0, current - 4)):
+                trial_lines[idx] = _set_indent(trial_lines[idx], target_spaces)
+                candidate_text = "\n".join(trial_lines) + ("\n" if has_trailing_newline else "")
+                try:
+                    ast.parse(candidate_text)
+                    return candidate_text
+                except SyntaxError:
+                    continue
+
+    return None
+
+
+def _compile_or_repair_python(target: Path) -> bool:
+    """Compile a .py file, attempting deterministic IndentationError repair in place."""
+    try:
+        py_compile.compile(str(target), doraise=True)
+        return True
+    except py_compile.PyCompileError as exc:
+        err = exc.exc_value
+        if isinstance(err, IndentationError) and err.lineno:
+            original_text = target.read_text()
+            repaired = _repair_indentation_error(original_text, err.lineno)
+            if repaired is not None:
+                target.write_text(repaired)
+                py_compile.compile(str(target), doraise=True)
+                print(
+                    f"[fixer] Repaired IndentationError on line {err.lineno} "
+                    f"in {target.name} deterministically."
+                )
+                return True
+        raise
 
 
 def _apply_unified_diff(original_text: str, diff_text: str) -> str | None:
@@ -130,12 +311,15 @@ def run_fix_pass(
     repo_full_name: str,
     pr_number: int,
     model: str | None = None,
+    max_threads_per_pass: int = 5,
 ) -> int:
     model = model or os.environ.get("FIXER_MODEL", "gpt-4o-mini")
     owner, repo_name = repo_full_name.split("/", 1)
-    threads = fetch_unresolved_threads(owner, repo_name, pr_number)
-    if not threads:
+    all_threads = fetch_unresolved_threads(owner, repo_name, pr_number)
+    if not all_threads:
         return 0
+
+    threads = all_threads[:max_threads_per_pass] if max_threads_per_pass > 0 else all_threads
 
     raw_paths = sorted({t["path"] for t in threads if t.get("path")})
     referenced_paths = [p for p in raw_paths if not _is_ignored(p, repo_path)]
@@ -216,7 +400,7 @@ def run_fix_pass(
         try:
             for _, target in written_files:
                 if target.suffix == ".py":
-                    py_compile.compile(str(target), doraise=True)
+                    _compile_or_repair_python(target)
             last_compile_error = None
             break
         except py_compile.PyCompileError as exc:
@@ -269,6 +453,12 @@ if __name__ == "__main__":
     parser.add_argument("--repo", default=os.environ.get("TEST_REPO_FULL_NAME"), help="owner/repo")
     parser.add_argument("--path", default=os.environ.get("TEST_REPO_PATH"), help="Local repo path")
     parser.add_argument("--model", default=os.environ.get("FIXER_MODEL"), help="Ollama model")
+    parser.add_argument(
+        "--max-threads",
+        type=int,
+        default=5,
+        help="Max unresolved threads to process per pass (0 for all)",
+    )
     args = parser.parse_args()
 
     if not args.repo or not args.path:
@@ -279,5 +469,6 @@ if __name__ == "__main__":
         repo_full_name=args.repo,
         pr_number=args.pr,
         model=args.model,
+        max_threads_per_pass=args.max_threads,
     )
     print(f"Processed {count} unresolved thread(s)")
