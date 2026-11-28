@@ -36,7 +36,6 @@ Rules:
 - Do not wrap the JSON in markdown code fences or return a JSON schema.
 """
 
-
 _DOCSTRING_HEADERS = (
     "args:",
     "arguments:",
@@ -50,79 +49,6 @@ _DOCSTRING_HEADERS = (
     "notes:",
 )
 
-
-def _repair_syntax_error(content: str, lineno: int) -> str | None:
-    """
-    Deterministically fix common small-model SyntaxError patterns around `lineno`
-    (such as unclosed '{' in f-strings or unquoted docstring headers).
-    """
-    if lineno < 1:
-        return None
-
-    has_trailing_newline = content.endswith("\n")
-    lines = content.splitlines()
-    if lineno > len(lines):
-        return None
-
-    idx = lineno - 1
-    line = lines[idx]
-    stripped = line.strip()
-    indent = line[: len(line) - len(line.lstrip(" \t"))]
-
-    candidates: list[str] = []
-
-    # Case 1: Stray docstring section header like "Args:" or "Returns:"
-    if stripped.lower() in _DOCSTRING_HEADERS:
-        trial = list(lines)
-        trial[idx] = f"{indent}# {stripped}"
-        candidates.append("\n".join(trial) + ("\n" if has_trailing_newline else ""))
-
-    # Case 2: Unclosed '{' or quote on the offending line
-    open_braces = line.count("{") - line.count("}")
-    if open_braces > 0:
-        trial = list(lines)
-        fixed_line = line.rstrip() + ("}" * open_braces)
-        if fixed_line.count("'") % 2 == 1 and '"' not in fixed_line:
-            fixed_line += "'"
-        elif fixed_line.count('"') % 2 == 1 and "'" not in fixed_line:
-            fixed_line += '"'
-        trial[idx] = fixed_line
-        candidates.append("\n".join(trial) + ("\n" if has_trailing_newline else ""))
-
-    for candidate_text in candidates:
-        try:
-            ast.parse(candidate_text)
-            return candidate_text
-        except SyntaxError:
-            continue
-
-    return None
-
-
-def _compile_or_repair_python(target: Path) -> bool:
-    """Compile a .py file, attempting deterministic IndentationError/SyntaxError repair."""
-    try:
-        py_compile.compile(str(target), doraise=True)
-        return True
-    except py_compile.PyCompileError as exc:
-        err = exc.exc_value
-        if isinstance(err, SyntaxError) and err.lineno:
-            original_text = target.read_text()
-            repaired: str | None = None
-            if isinstance(err, IndentationError):
-                repaired = _repair_indentation_error(original_text, err.lineno)
-            else:
-                repaired = _repair_syntax_error(original_text, err.lineno)
-
-            if repaired is not None:
-                target.write_text(repaired)
-                py_compile.compile(str(target), doraise=True)
-                print(
-                    f"[fixer] Repaired {type(err).__name__} on line {err.lineno} "
-                    f"in {target.name} deterministically."
-                )
-                return True
-        raise
 
 def _normalize_new_content(raw_content: str) -> str:
     """Clean stray leading newlines/indentation on line 1 before dedenting."""
@@ -205,21 +131,107 @@ def _repair_indentation_error(content: str, lineno: int, max_steps: int = 8) -> 
     return None
 
 
+def _repair_syntax_error(content: str, lineno: int, end_lineno: int | None = None) -> str | None:
+    """
+    Deterministically fix common small-model SyntaxError patterns around `lineno`
+    (such as unclosed '{' in f-strings, unterminated triple quotes, or unquoted docstring headers).
+    """
+    if lineno < 1:
+        return None
+
+    has_trailing_newline = content.endswith("\n")
+    lines = content.splitlines()
+    if not lines or lineno > len(lines):
+        return None
+
+    def _join(line_list: list[str]) -> str:
+        return "\n".join(line_list) + ("\n" if has_trailing_newline else "")
+
+    candidates: list[str] = []
+    primary_idx = lineno - 1
+    target_lines = sorted(
+        {idx for idx in (primary_idx, (end_lineno or lineno) - 1) if 0 <= idx < len(lines)}
+    )
+
+    # 1. File-wide unmatched triple quotes
+    for quote in ('"""', "'''"):
+        if content.count(quote) % 2 == 1:
+            candidates.append(_join(lines + [quote]))
+
+    for idx in target_lines:
+        line = lines[idx]
+        stripped = line.strip()
+        indent = line[: len(line) - len(line.lstrip(" \t"))]
+
+        # 2. Stray docstring section header like "Args:" or "Returns:"
+        if stripped.lower() in _DOCSTRING_HEADERS:
+            trial = list(lines)
+            trial[idx] = f"{indent}# {stripped}"
+            candidates.append(_join(trial))
+
+        # 3. Unclosed '{' or quote on the offending line
+        open_braces = line.count("{") - line.count("}")
+        if open_braces > 0:
+            trial = list(lines)
+            fixed_line = line.rstrip() + ("}" * open_braces)
+            if fixed_line.count("'") % 2 == 1 and '"' not in fixed_line:
+                fixed_line += "'"
+            elif fixed_line.count('"') % 2 == 1 and "'" not in fixed_line:
+                fixed_line += '"'
+            trial[idx] = fixed_line
+            candidates.append(_join(trial))
+
+    for candidate_text in candidates:
+        try:
+            ast.parse(candidate_text)
+            return candidate_text
+        except SyntaxError:
+            continue
+
+    # 4. Fallback: insert closing delimiters after `primary_idx` or comment out `primary_idx`
+    p_line = lines[primary_idx]
+    p_stripped = p_line.strip()
+    p_indent = p_line[: len(p_line) - len(p_line.lstrip(" \t"))]
+
+    fallback_candidates: list[str] = []
+    for extra in ('"""', "'''", '"', "'"):
+        fallback_candidates.append(
+            _join(lines[: primary_idx + 1] + [f"{p_indent}{extra}"] + lines[primary_idx + 1 :])
+        )
+
+    if p_stripped:
+        fallback_candidates.append(
+            _join(lines[:primary_idx] + [f"{p_indent}# {p_stripped}"] + lines[primary_idx + 1 :])
+        )
+
+    for candidate_text in fallback_candidates:
+        try:
+            ast.parse(candidate_text)
+            return candidate_text
+        except SyntaxError:
+            continue
+
+    return None
+
 def _compile_or_repair_python(target: Path) -> bool:
-    """Compile a .py file, attempting deterministic IndentationError repair in place."""
+    """Compile a .py file, attempting deterministic IndentationError/SyntaxError repair."""
     try:
         py_compile.compile(str(target), doraise=True)
         return True
     except py_compile.PyCompileError as exc:
         err = exc.exc_value
-        if isinstance(err, IndentationError) and err.lineno:
+        if isinstance(err, SyntaxError) and err.lineno:
             original_text = target.read_text()
-            repaired = _repair_indentation_error(original_text, err.lineno)
+            if isinstance(err, IndentationError):
+                repaired = _repair_indentation_error(original_text, err.lineno)
+            else:
+                repaired = _repair_syntax_error(original_text, err.lineno)
+
             if repaired is not None:
                 target.write_text(repaired)
                 py_compile.compile(str(target), doraise=True)
                 print(
-                    f"[fixer] Repaired IndentationError on line {err.lineno} "
+                    f"[fixer] Repaired {type(err).__name__} on line {err.lineno} "
                     f"in {target.name} deterministically."
                 )
                 return True

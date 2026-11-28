@@ -4,6 +4,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .fixer import run_fix_pass
+from .gh_client import fetch_unresolved_threads
 from .reviewer import run_review
 
 
@@ -15,6 +16,8 @@ def run_pr_loop(
     reviewer_model: str | None = None,
     fixer_model: str | None = None,
 ) -> None:
+    owner, repo_name = repo_full_name.split("/", 1)
+
     for round_num in range(1, max_rounds + 1):
         print(f"\n=== Round {round_num}/{max_rounds}: Reviewing PR #{pr_number} ===")
         review = run_review(
@@ -24,9 +27,14 @@ def run_pr_loop(
         )
         print(f"Approve={review.approve} | Comments={len(review.comments)}")
 
-        if review.approve and not review.comments:
-            print("PR approved with no open review comments. Stopping loop.")
+        unresolved_threads = fetch_unresolved_threads(owner, repo_name, pr_number)
+
+        if review.approve and not review.comments and not unresolved_threads:
+            print("PR approved with no open review comments or unresolved threads. Stopping loop.")
             return
+
+        if unresolved_threads:
+            print(f"Found {len(unresolved_threads)} unresolved thread(s) on GitHub.")
 
         print(f"=== Round {round_num}/{max_rounds}: Fixing feedback on PR #{pr_number} ===")
         fixed_count = run_fix_pass(
