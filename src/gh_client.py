@@ -8,6 +8,49 @@ import requests
 
 GRAPHQL_URL = "https://api.github.com/graphql"
 
+RESOLVE_REVIEW_THREAD_MUTATION = """
+mutation ResolveReviewThread($threadId: ID!) {
+  resolveReviewThread(input: {threadId: $threadId}) {
+    thread {
+      id
+      isResolved
+    }
+  }
+}
+"""
+
+
+def resolve_review_thread(thread_id: str, token: str | None = None) -> bool:
+    gh_token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if not gh_token:
+        raise RuntimeError("Missing GITHUB_TOKEN or GH_TOKEN for GraphQL resolveReviewThread.")
+
+    response = requests.post(
+        GRAPHQL_URL,
+        headers={
+            "Authorization": f"Bearer {gh_token}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "query": RESOLVE_REVIEW_THREAD_MUTATION,
+            "variables": {"threadId": thread_id},
+        },
+        timeout=30.0,
+    )
+    response.raise_for_status()
+    payload = response.json()
+
+    if payload.get("errors"):
+        print(f"[fixer] Failed to resolve thread {thread_id}: {payload['errors']}")
+        return False
+
+    thread_data = (
+        payload.get("data", {})
+        .get("resolveReviewThread", {})
+        .get("thread", {})
+    )
+    return bool(thread_data.get("isResolved"))
+
 
 def _run_graphql(query: str, variables: dict) -> dict:
     resp = requests.post(

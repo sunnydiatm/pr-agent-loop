@@ -1,9 +1,11 @@
 import os
 import py_compile
-import subprocess
 import re
+import subprocess
+import textwrap
 from pathlib import Path
-from .gh_client import fetch_unresolved_threads, reply_to_thread
+
+from .gh_client import fetch_unresolved_threads, reply_to_thread, resolve_review_thread
 from .git_ops import run_git
 from .llm_client import generate_structured
 from .schemas import FixResult
@@ -31,6 +33,16 @@ Rules:
 - Only include files in "file_patches" that directly need updates to address the review feedback.
 - Do not wrap the JSON in markdown code fences or return a JSON schema.
 """
+
+
+def _normalize_new_content(raw_content: str) -> str:
+    """Clean stray leading newlines/indentation on line 1 before dedenting."""
+    cleaned = raw_content.lstrip("\r\n")
+    lines = cleaned.splitlines()
+    if lines and lines[0].startswith((" ", "\t")):
+        lines[0] = lines[0].lstrip(" \t")
+        cleaned = "\n".join(lines) + ("\n" if cleaned.endswith("\n") else "")
+    return textwrap.dedent(cleaned)
 
 
 def _apply_unified_diff(original_text: str, diff_text: str) -> str | None:
@@ -90,6 +102,7 @@ def _apply_unified_diff(original_text: str, diff_text: str) -> str | None:
         out = out[:-1]
     return out
 
+
 def _is_ignored(rel_path: str, repo_root: Path) -> bool:
     proc = subprocess.run(
         ["git", "check-ignore", "-q", rel_path],
@@ -98,6 +111,7 @@ def _is_ignored(rel_path: str, repo_root: Path) -> bool:
         text=True,
     )
     return proc.returncode == 0
+
 
 def _sanitize_patch_path(raw_path: str, allowed_paths: set[str], repo_root: Path) -> Path | None:
     cleaned = raw_path.strip().split(":", 1)[0]
@@ -143,61 +157,83 @@ def run_fix_pass(
             f"Thread ID: {t['id']} | File: {t['path']}:{t['line']}\n{msgs}"
         )
 
-    fix_plan = generate_structured(
-        provider="ollama",
-        model=model,
-        system_prompt=FIXER_SYSTEM,
-        user_prompt=(
-            "Unresolved review threads:\n"
-            + "\n\n".join(thread_descriptions)
-            + "\n\nCurrent files:\n"
-            + "\n\n".join(file_contents)
-        ),
-        schema=FixResult,
+    base_user_prompt = (
+        "Unresolved review threads:\n"
+        + "\n\n".join(thread_descriptions)
+        + "\n\nCurrent files:\n"
+        + "\n\n".join(file_contents)
     )
 
+    last_compile_error: str | None = None
     written_files: list[tuple[str, Path]] = []
-    for patch in fix_plan.file_patches:
-        target = _sanitize_patch_path(patch.path, allowed_paths, repo_path)
-        if not target:
-            continue
-        rel_clean = str(target.relative_to(repo_path.resolve()))
-        if _is_ignored(rel_clean, repo_path):
-            print(f"[fixer] Skipping ignored path: {rel_clean}")
-            continue
+    fix_plan: FixResult | None = None
 
-        if patch.new_content is not None:
-            updated_content = patch.new_content
-        elif patch.diff is not None and target.exists():
-            updated_content = _apply_unified_diff(target.read_text(), patch.diff)
-            if updated_content is None:
-                print(f"[fixer] Failed to apply unified diff to {rel_clean}; skipping.")
+    for attempt in range(2):
+        user_prompt = base_user_prompt
+        if attempt == 1 and last_compile_error:
+            user_prompt += (
+                "\n\nYour previous patch failed Python compilation with:\n"
+                f"{last_compile_error}\n"
+                "Return valid, properly indented Python starting at column 0."
+            )
+
+        fix_plan = generate_structured(
+            provider="ollama",
+            model=model,
+            system_prompt=FIXER_SYSTEM,
+            user_prompt=user_prompt,
+            schema=FixResult,
+        )
+
+        written_files = []
+        for patch in fix_plan.file_patches:
+            target = _sanitize_patch_path(patch.path, allowed_paths, repo_path)
+            if not target:
                 continue
-        else:
-            print(f"[fixer] Cannot apply patch to {rel_clean}; missing content or target file.")
-            continue
+            rel_clean = str(target.relative_to(repo_path.resolve()))
+            if _is_ignored(rel_clean, repo_path):
+                print(f"[fixer] Skipping ignored path: {rel_clean}")
+                continue
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(updated_content)
-        written_files.append((rel_clean, target))
+            if patch.new_content is not None:
+                updated_content = _normalize_new_content(patch.new_content)
+            elif patch.diff is not None and target.exists():
+                updated_content = _apply_unified_diff(target.read_text(), patch.diff)
+                if updated_content is None:
+                    print(f"[fixer] Failed to apply unified diff to {rel_clean}; skipping.")
+                    continue
+            else:
+                print(f"[fixer] Cannot apply patch to {rel_clean}; missing content or target file.")
+                continue
 
-    if not written_files:
-        return 0
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(updated_content)
+            written_files.append((rel_clean, target))
 
-    # Syntax-check modified Python files before staging or committing
-    try:
-        for _, target in written_files:
-            if target.suffix == ".py":
-                py_compile.compile(str(target), doraise=True)
-    except py_compile.PyCompileError as exc:
-        print(f"[fixer] Generated Python failed syntax check, reverting patch: {exc}")
-        for rel_path, _ in written_files:
-            run_git(["checkout", "--", rel_path], repo_path)
+        if not written_files:
+            return 0
+
+        try:
+            for _, target in written_files:
+                if target.suffix == ".py":
+                    py_compile.compile(str(target), doraise=True)
+            last_compile_error = None
+            break
+        except py_compile.PyCompileError as exc:
+            last_compile_error = str(exc)
+            print(
+                f"[fixer] Generated Python failed syntax check "
+                f"(attempt {attempt + 1}/2), reverting patch: {exc}"
+            )
+            for rel_path, _ in written_files:
+                run_git(["checkout", "--", rel_path], repo_path)
+            written_files = []
+
+    if not written_files or fix_plan is None:
         return 0
 
     # Stage only the files written in this pass
-    staged_paths = [rel for rel, _ in written_files]
-    for rel_path in staged_paths:
+    for rel_path, _ in written_files:
         run_git(["add", rel_path], repo_path)
 
     run_git(["commit", "-m", fix_plan.commit_message], repo_path)
@@ -213,6 +249,12 @@ def run_fix_pass(
             f"Addressed alongside `{primary_thread_id}` in commit `{sha}`.",
         )
 
+    resolved_count = 0
+    for thread in threads:
+        thread_id = thread.get("id")
+        if thread_id and resolve_review_thread(thread_id):
+            resolved_count += 1
+    print(f"[fixer] Resolved {resolved_count}/{len(threads)} thread(s).")
     return len(threads)
 
 
