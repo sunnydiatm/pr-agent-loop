@@ -1,0 +1,110 @@
+
+import pytest
+
+from src.pr_agent.config import Settings, _positive_int
+
+
+def test_settings_load_defaults(monkeypatch):
+    monkeypatch.delenv("REVIEWER_PROVIDER", raising=False)
+    monkeypatch.delenv("FIXER_PROVIDER", raising=False)
+    monkeypatch.delenv("MAX_ROUNDS", raising=False)
+    monkeypatch.delenv("MAX_THREADS_PER_PASS", raising=False)
+
+    settings = Settings.from_env()
+
+    assert settings.reviewer_provider == "openrouter"
+    assert settings.fixer_provider == "ollama"
+    assert settings.max_rounds == 3
+    assert settings.max_threads_per_pass == 5
+
+
+def test_settings_load_trusted_authors(monkeypatch):
+    monkeypatch.setenv(
+        "TRUSTED_REVIEW_AUTHORS",
+        "alice, bob, charlie ",
+    )
+
+    settings = Settings.from_env()
+
+    assert settings.trusted_review_authors == frozenset(
+        {"alice", "bob", "charlie"}
+    )
+
+
+@pytest.mark.parametrize(
+    "provider",
+    ["invalid", "openai", "anthropic", ""],
+)
+def test_settings_reject_invalid_reviewer_provider(
+    monkeypatch,
+    provider,
+):
+    monkeypatch.setenv("REVIEWER_PROVIDER", provider)
+
+    with pytest.raises(ValueError, match="must be openrouter or ollama"):
+        Settings.from_env()
+
+
+@pytest.mark.parametrize(
+    "provider",
+    ["invalid", "openai", "anthropic", ""],
+)
+def test_settings_reject_invalid_fixer_provider(
+    monkeypatch,
+    provider,
+):
+    monkeypatch.setenv("FIXER_PROVIDER", provider)
+
+    with pytest.raises(ValueError, match="must be openrouter or ollama"):
+        Settings.from_env()
+
+
+def test_settings_validate_requires_github_token(monkeypatch):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    settings = Settings.from_env()
+
+    with pytest.raises(ValueError, match="GITHUB_TOKEN"):
+        settings.validate_for_runtime()
+
+
+def test_settings_validate_requires_openrouter_key(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.setenv("REVIEWER_PROVIDER", "openrouter")
+    monkeypatch.setenv("FIXER_PROVIDER", "ollama")
+
+    settings = Settings.from_env()
+
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY"):
+        settings.validate_for_runtime()
+
+
+def test_settings_validate_accepts_ollama_fixer(monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("REVIEWER_PROVIDER", "ollama")
+    monkeypatch.setenv("FIXER_PROVIDER", "ollama")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    settings = Settings.from_env()
+
+    settings.validate_for_runtime()
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["0", "-1", "invalid"],
+)
+def test_positive_int_rejects_invalid_values(monkeypatch, value):
+    monkeypatch.setenv("MAX_ROUNDS", value)
+
+    with pytest.raises(ValueError):
+        _positive_int("MAX_ROUNDS", 3)
+
+
+def test_positive_int_returns_environment_value(monkeypatch):
+    monkeypatch.setenv("MAX_ROUNDS", "7")
+
+    assert _positive_int("MAX_ROUNDS", 3) == 7

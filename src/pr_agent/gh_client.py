@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+import os
+from typing import Any
+
+import requests
+from github import Github
+
+GRAPHQL_URL = "https://api.github.com/graphql"
+
+
+def _token() -> str:
+    token = os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN")
+    if not token:
+        raise ValueError("Set GITHUB_TOKEN (or GH_TOKEN)")
+    return token
+
+
+def _github() -> Github:
+    return Github(_token(), timeout=30)
+
+
+def _graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
+    response = requests.post(
+        GRAPHQL_URL,
+        headers={"Authorization": f"Bearer {_token()}", "Accept": "application/vnd.github+json"},
+        json={"query": query, "variables": variables},
+        timeout=30,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("errors"):
+        raise RuntimeError(f"GitHub GraphQL error: {payload['errors']}")
+    return payload["data"]
+
+
+def get_pr_diff_summary(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+) -> tuple[str, str, list[dict[str, str]]]:
+    """Return PR head branch, head SHA, and changed files."""
+
+    pr = _github().get_repo(
+        f"{owner}/{repo_name}"
+    ).get_pull(pr_number)
+
+    head_branch = pr.head.ref
+    head_sha = pr.head.sha
+
+    files = [
+        {
+            "filename": item.filename,
+            "status": item.status,
+            "patch": item.patch or "",
+        }
+        for item in pr.get_files()
+    ]
+
+    return head_branch, head_sha, files
+
+def get_pr_head(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+) -> tuple[str, str]:
+    """Return the current PR head branch and commit SHA."""
+
+    pr = _github().get_repo(
+        f"{owner}/{repo_name}"
+    ).get_pull(pr_number)
+
+    return pr.head.ref, pr.head.sha
+
+def post_review_comments(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+    body: str,
+    comments: list[dict[str, Any]],
+    *,
+    event: str = "COMMENT",
+    commit_id: str | None = None,
+):
+    github = _github()
+    repo = github.get_repo(f"{owner}/{repo_name}")
+    pr = repo.get_pull(pr_number)
+
+    commit = repo.get_commit(commit_id) if commit_id else None
+
+    return pr.create_review(
+        commit=commit,
+        body=body,
+        event=event,
+        comments=comments,  # Always pass a list, including []
+    )
+
+def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list[dict[str, Any]]:
+    query = """
+    query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          reviewThreads(first:100, after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes {
+              id isResolved path line
+              comments(first:100) {
+                nodes { body author { login } }
+              }
+            }
+          }
+        }
+      }
+    }
+    """
+    cursor = None
+    output: list[dict[str, Any]] = []
+    while True:
+        data = _graphql(query, {
+            "owner": owner, "name": repo_name, "number": pr_number, "cursor": cursor
+        })
+        pr = data["repository"]["pullRequest"]
+        if pr is None:
+            raise ValueError(f"Pull request not found: {owner}/{repo_name}#{pr_number}")
+        connection = pr["reviewThreads"]
+        output.extend(node for node in connection["nodes"] if not node["isResolved"])
+        page = connection["pageInfo"]
+        if not page["hasNextPage"]:
+            return output
+        cursor = page["endCursor"]
+
+
+def reply_to_thread(thread_id: str, body: str) -> str:
+    mutation = """
+    mutation($threadId:ID!, $body:String!) {
+      addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$threadId, body:$body}) {
+        comment { id }
+      }
+    }
+    """
+    data = _graphql(mutation, {"threadId": thread_id, "body": body})
+    return data["addPullRequestReviewThreadReply"]["comment"]["id"]
+
+
+def resolve_review_thread(thread_id: str) -> bool:
+    mutation = """
+    mutation($threadId:ID!) {
+      resolveReviewThread(input:{threadId:$threadId}) {
+        thread { isResolved }
+      }
+    }
+    """
+    data = _graphql(mutation, {"threadId": thread_id})
+    return bool(data["resolveReviewThread"]["thread"]["isResolved"])

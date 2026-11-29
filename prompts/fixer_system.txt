@@ -1,0 +1,1 @@
+See FIXER_SYSTEM in src/pr_agent/fixer.py. Kept inline so the prompt is versioned with the code.
