@@ -149,3 +149,53 @@ def test_rejects_invalid_round_number(finding):
         match="round_number must be >= 1",
     ):
         tracker.observe([finding], round_number=0)
+
+def test_attempted_finding_is_fixed_when_absent_from_next_review(finding):
+    tracker = FindingTracker()
+
+    tracker.observe([finding], round_number=1)
+    tracker.mark_fix_attempted([finding], round_number=1)
+
+    tracker.observe([], round_number=2)
+
+    record = tracker.get(finding)
+
+    assert record is not None
+    assert record.status == FindingStatus.FIXED
+    assert record.fixed_round == 2
+
+
+def test_unattempted_finding_is_not_marked_fixed_when_absent(finding):
+    tracker = FindingTracker()
+
+    tracker.observe([finding], round_number=1)
+    tracker.observe([], round_number=2)
+
+    record = tracker.get(finding)
+
+    assert record is not None
+    assert record.status == FindingStatus.NEW
+    assert record.fixed_round is None
+
+
+def test_attempted_finding_remains_attempted_if_it_reappears(finding):
+    tracker = FindingTracker()
+
+    tracker.observe([finding], round_number=1)
+    tracker.mark_fix_attempted([finding], round_number=1)
+
+    records = tracker.observe([finding], round_number=2)
+
+    assert records[0].status == FindingStatus.FIX_ATTEMPTED
+
+
+def test_fixed_finding_reappearing_requires_human_review(finding):
+    tracker = FindingTracker()
+
+    tracker.observe([finding], round_number=1)
+    tracker.mark_fix_attempted([finding], round_number=1)
+    tracker.observe([], round_number=2)
+
+    records = tracker.observe([finding], round_number=3)
+
+    assert records[0].status == FindingStatus.NEEDS_HUMAN

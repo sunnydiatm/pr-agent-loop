@@ -58,14 +58,18 @@ class FindingRecord:
     occurrences: int = 1
     status: FindingStatus = FindingStatus.NEW
     attempted_rounds: list[int] = field(default_factory=list)
+    fixed_round: int | None = None
 
 
 class FindingTracker:
     """
     Tracks findings across review rounds within one PR loop execution.
 
-    This tracker is intentionally in-memory. Persistent tracking
-    across separate executions can be added later.
+    A finding is marked FIXED only when:
+    1. A fix was previously attempted.
+    2. A subsequent review no longer reports that finding.
+
+    This tracker is intentionally in-memory.
     """
 
     def __init__(self) -> None:
@@ -78,6 +82,21 @@ class FindingTracker:
     ) -> list[FindingRecord]:
         if round_number < 1:
             raise ValueError("round_number must be >= 1")
+
+        observed_fingerprints = {
+            finding_fingerprint(finding)
+            for finding in findings
+        }
+
+        # Verify previous fix attempts against this review.
+        for fingerprint, record in self._records.items():
+            if (
+                record.status == FindingStatus.FIX_ATTEMPTED
+                and record.last_seen_round < round_number
+                and fingerprint not in observed_fingerprints
+            ):
+                record.status = FindingStatus.FIXED
+                record.fixed_round = round_number
 
         observed: list[FindingRecord] = []
 
@@ -101,6 +120,9 @@ class FindingTracker:
 
                 if record.status == FindingStatus.NEW:
                     record.status = FindingStatus.REPEATED
+                elif record.status == FindingStatus.FIXED:
+                    # A previously fixed finding has reappeared.
+                    record.status = FindingStatus.NEEDS_HUMAN
 
             observed.append(record)
 

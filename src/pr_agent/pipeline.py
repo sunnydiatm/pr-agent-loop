@@ -42,6 +42,21 @@ def run_pr_loop(
         print(f"Review summary: {review.summary}")
         print(f"Findings in latest review: {len(review.comments)}")
 
+        # Reconcile this review against findings from previous rounds.
+        records = tracker.observe(review.comments, round_number)
+
+        fixed_this_round = [
+            record
+            for record in tracker.records()
+            if record.fixed_round == round_number
+        ]
+
+        if fixed_this_round:
+            print(
+                f"Verified {len(fixed_this_round)} previously attempted "
+                "finding(s) as fixed."
+            )
+
         if not review.comments:
             print("Latest review has no actionable findings. Stopping.")
             print("Any historical unresolved threads require human review.")
@@ -54,8 +69,6 @@ def run_pr_loop(
                 "Refusing to run fixer without reviewed PR metadata."
             )
 
-        # Record this round's findings and exclude previously attempted ones.
-        records = tracker.observe(review.comments, round_number)
 
         findings_to_fix = []
         findings_for_human = []

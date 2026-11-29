@@ -195,6 +195,7 @@ def test_pipeline_stops_when_fixer_makes_no_changes(
 def test_pipeline_re_reviews_after_each_successful_fix_until_clean(
     monkeypatch,
     mock_settings,
+    capsys,
 ):
     first_finding = LineCommentItem(
         path="src/example.py",
@@ -297,6 +298,11 @@ def test_pipeline_re_reviews_after_each_successful_fix_until_clean(
         assert kwargs["expected_branch"] == "feat/agent-pr-test"
         assert kwargs["provider"] == "ollama"
         assert kwargs["max_threads_per_pass"] == 5
+
+    output = capsys.readouterr().out
+    assert output.count(
+        "Verified 1 previously attempted finding(s) as fixed."
+    ) == 2
 
 
 def test_pipeline_stops_after_max_rounds_even_if_findings_remain(
