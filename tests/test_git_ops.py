@@ -79,4 +79,3 @@ def test_run_git_rejects_missing_directory(tmp_path):
 
     with pytest.raises(GitCommandError):
         run_git(["status"], missing)
-

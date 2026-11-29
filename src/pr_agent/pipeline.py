@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .config import Settings
+from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
 from .reviewer import run_review
 
@@ -26,6 +27,8 @@ def run_pr_loop(
     settings = Settings.from_env()
     settings.validate_for_runtime()
 
+    tracker = FindingTracker()
+
     for round_number in range(1, max_rounds + 1):
         print(f"\n=== PR loop round {round_number}/{max_rounds} ===")
 
@@ -39,7 +42,6 @@ def run_pr_loop(
         print(f"Review summary: {review.summary}")
         print(f"Findings in latest review: {len(review.comments)}")
 
-        # Only findings from this review can trigger a fix pass.
         if not review.comments:
             print("Latest review has no actionable findings. Stopping.")
             print("Any historical unresolved threads require human review.")
@@ -52,8 +54,43 @@ def run_pr_loop(
                 "Refusing to run fixer without reviewed PR metadata."
             )
 
+        # Record this round's findings and exclude previously attempted ones.
+        records = tracker.observe(review.comments, round_number)
+
+        findings_to_fix = []
+        findings_for_human = []
+
+        for finding, record in zip(review.comments, records):
+            if record.attempted_rounds:
+                findings_for_human.append(finding)
+            else:
+                findings_to_fix.append(finding)
+
+        if findings_for_human:
+            tracker.mark_needs_human(findings_for_human)
+
+            print(
+                f"{len(findings_for_human)} finding(s) reappeared "
+                "after a previous fix attempt."
+            )
+            print(
+                "These findings will not be sent to the fixer again "
+                "and require human review."
+            )
+
+        if not findings_to_fix:
+            print(
+                "No new actionable findings remain. "
+                "Stopping to avoid repeating unsuccessful fixes."
+            )
+            return
+
+        print(f"New findings eligible for fixing: {len(findings_to_fix)}")
         print(f"Reviewed branch: {review.head_branch}")
         print(f"Reviewed commit: {review.head_sha}")
+
+        # Record the attempt before invoking the fixer.
+        tracker.mark_fix_attempted(findings_to_fix, round_number)
 
         changed_files = run_fix_pass(
             repo_path=repo_path,
@@ -62,7 +99,7 @@ def run_pr_loop(
             model=fixer_model,
             max_threads_per_pass=settings.max_threads_per_pass,
             provider=settings.fixer_provider,
-            findings=review.comments,
+            findings=findings_to_fix,
             expected_branch=review.head_branch,
             expected_head_sha=review.head_sha,
         )

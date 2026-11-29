@@ -340,6 +340,141 @@ def test_fix_pass_uses_latest_findings_and_pushes_changes(
     assert fixer.get_pr_head.call_count == 3
 
 
+def test_fix_pass_replies_only_to_matching_latest_review_thread(
+    tmp_path,
+    monkeypatch,
+    finding,
+):
+    source_file = tmp_path / "src" / "example.py"
+    source_file.parent.mkdir()
+    source_file.write_text(
+        "def greet(name):\n    return name\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(fixer, "ensure_repository", lambda path: path)
+    monkeypatch.setattr(
+        fixer,
+        "ensure_clean_worktree",
+        lambda path: None,
+    )
+
+    plan = FixResult(
+        commit_message="Validate greeting input",
+        reply_summary="Added input validation.",
+        file_patches=[
+            FilePatch(
+                path="src/example.py",
+                new_content=(
+                    "def greet(name):\n"
+                    "    if not name:\n"
+                    "        return 'there'\n"
+                    "    return name\n"
+                ),
+            )
+        ],
+    )
+
+    generate_mock = Mock(return_value=plan)
+    monkeypatch.setattr(fixer, "generate_structured", generate_mock)
+
+    events = []
+
+    def fake_run_git(args, cwd, **kwargs):
+        events.append(tuple(args))
+
+        if args == ["branch", "--show-current"]:
+            return REVIEWED_BRANCH
+
+        if args == ["rev-parse", "HEAD"]:
+            return REVIEWED_SHA
+
+        if args == ["diff", "--cached", "--name-only"]:
+            return "src/example.py"
+
+        if args == ["rev-parse", "--short", "HEAD"]:
+            return "abc123"
+
+        return ""
+
+    monkeypatch.setattr(fixer, "run_git", fake_run_git)
+
+    matching_thread = {
+        "id": "thread-123",
+        "path": finding.path,
+        "line": finding.line,
+        "comments": {
+            "nodes": [
+                {
+                    "body": (
+                        f"**[{finding.severity}]** "
+                        f"{finding.body}"
+                    )
+                }
+            ]
+        },
+    }
+
+    historical_thread = {
+        "id": "old-thread",
+        "path": "src/old.py",
+        "line": 10,
+        "comments": {
+            "nodes": [
+                {
+                    "body": "An unrelated historical comment."
+                }
+            ]
+        },
+    }
+
+    def fake_fetch_threads(owner, repo, pr_number):
+        events.append(("fetch_threads",))
+        return [matching_thread, historical_thread]
+
+    fetch_mock = Mock(side_effect=fake_fetch_threads)
+    monkeypatch.setattr(
+        fixer,
+        "fetch_unresolved_threads",
+        fetch_mock,
+    )
+
+    def fake_reply(thread_id, body):
+        events.append(("reply_thread", thread_id))
+
+    reply_mock = Mock(side_effect=fake_reply)
+    monkeypatch.setattr(fixer, "reply_to_thread", reply_mock)
+
+    result = fixer.run_fix_pass(
+        repo_path=tmp_path,
+        repo_full_name="owner/repo",
+        pr_number=1,
+        expected_branch=REVIEWED_BRANCH,
+        expected_head_sha=REVIEWED_SHA,
+        findings=[finding],
+    )
+
+    assert result == 1
+
+    assert "if not name:" in source_file.read_text(encoding="utf-8")
+
+    fetch_mock.assert_called_once_with("owner", "repo", 1)
+
+    reply_mock.assert_called_once_with(
+        "thread-123",
+        "Added input validation. "
+        "(pushed in commit `abc123`). Please re-check.",
+    )
+
+    # The fix must be pushed before GitHub threads are fetched.
+    push_index = events.index(("push", "origin", REVIEWED_BRANCH))
+    fetch_index = events.index(("fetch_threads",))
+    reply_index = events.index(("reply_thread", "thread-123"))
+
+    assert push_index < fetch_index < reply_index
+
+
+
 def test_generate_valid_plan_retries_after_invalid_python(
     tmp_path,
     monkeypatch,

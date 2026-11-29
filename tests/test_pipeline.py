@@ -2,7 +2,7 @@
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -117,7 +117,6 @@ def test_pipeline_passes_latest_review_findings_and_metadata_to_fixer(
     assert kwargs["pr_number"] == 1
     assert kwargs["provider"] == "ollama"
 
-    # Verify the exact reviewed PR version is passed to the fixer.
     assert kwargs["expected_branch"] == "feat/agent-pr-test"
     assert kwargs["expected_head_sha"] == "abc123"
 
@@ -191,6 +190,310 @@ def test_pipeline_stops_when_fixer_makes_no_changes(
 
     review_mock.assert_called_once()
     fixer_mock.assert_called_once()
+
+
+def test_pipeline_re_reviews_after_each_successful_fix_until_clean(
+    monkeypatch,
+    mock_settings,
+):
+    first_finding = LineCommentItem(
+        path="src/example.py",
+        line=10,
+        severity="MAJOR",
+        body="Validate the input before processing.",
+    )
+
+    second_finding = LineCommentItem(
+        path="src/service.py",
+        line=25,
+        severity="CRITICAL",
+        body="Handle the database exception.",
+    )
+
+    first_review = make_review(
+        summary="First review found an input validation issue.",
+        comments=[first_finding],
+        head_sha="initial-sha",
+    )
+
+    second_review = make_review(
+        summary="Second review found a database exception issue.",
+        comments=[second_finding],
+        head_sha="first-fix-sha",
+    )
+
+    final_review = make_review(
+        summary="No actionable findings remain.",
+        approve=True,
+        comments=[],
+        head_sha="second-fix-sha",
+    )
+
+    review_mock = Mock(
+        side_effect=[
+            first_review,
+            second_review,
+            final_review,
+        ]
+    )
+
+    fixer_mock = Mock(side_effect=[1, 1])
+
+    monkeypatch.setattr(pipeline, "run_review", review_mock)
+    monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
+
+    pipeline.run_pr_loop(
+        repo_path=Path("/tmp/fake-repo"),
+        repo_full_name="owner/repo",
+        pr_number=42,
+        max_rounds=3,
+        reviewer_model="review-model",
+        fixer_model="fix-model",
+    )
+
+    # Three reviews: initial, after first fix, and after second fix.
+    assert review_mock.call_count == 3
+
+    # Two successful fix passes.
+    assert fixer_mock.call_count == 2
+
+    assert review_mock.call_args_list == [
+        call(
+            "owner/repo",
+            42,
+            "review-model",
+            provider="openrouter",
+        ),
+        call(
+            "owner/repo",
+            42,
+            "review-model",
+            provider="openrouter",
+        ),
+        call(
+            "owner/repo",
+            42,
+            "review-model",
+            provider="openrouter",
+        ),
+    ]
+
+    first_fix_kwargs = fixer_mock.call_args_list[0].kwargs
+    second_fix_kwargs = fixer_mock.call_args_list[1].kwargs
+
+    # The first fix must use findings from the first review only.
+    assert first_fix_kwargs["findings"] == [first_finding]
+    assert first_fix_kwargs["expected_head_sha"] == "initial-sha"
+
+    # The second fix must use the newer review and newer commit SHA.
+    assert second_fix_kwargs["findings"] == [second_finding]
+    assert second_fix_kwargs["expected_head_sha"] == "first-fix-sha"
+
+    # Both fixes must target the same PR branch and repository.
+    for kwargs in [first_fix_kwargs, second_fix_kwargs]:
+        assert kwargs["repo_path"] == Path("/tmp/fake-repo")
+        assert kwargs["repo_full_name"] == "owner/repo"
+        assert kwargs["pr_number"] == 42
+        assert kwargs["expected_branch"] == "feat/agent-pr-test"
+        assert kwargs["provider"] == "ollama"
+        assert kwargs["max_threads_per_pass"] == 5
+
+
+def test_pipeline_stops_after_max_rounds_even_if_findings_remain(
+    monkeypatch,
+    mock_settings,
+    capsys,
+):
+    first_finding = LineCommentItem(
+        path="src/example.py",
+        line=10,
+        severity="MAJOR",
+        body="Validate the input.",
+    )
+
+    second_finding = LineCommentItem(
+        path="src/service.py",
+        line=20,
+        severity="MAJOR",
+        body="Handle the exception.",
+    )
+
+    review_mock = Mock(
+        side_effect=[
+            make_review(
+                summary="First issue.",
+                comments=[first_finding],
+                head_sha="initial-sha",
+            ),
+            make_review(
+                summary="Another issue remains.",
+                comments=[second_finding],
+                head_sha="first-fix-sha",
+            ),
+        ]
+    )
+
+    fixer_mock = Mock(side_effect=[1, 1])
+
+    monkeypatch.setattr(pipeline, "run_review", review_mock)
+    monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
+
+    pipeline.run_pr_loop(
+        repo_path=Path("/tmp/fake-repo"),
+        repo_full_name="owner/repo",
+        pr_number=42,
+        max_rounds=2,
+    )
+
+    # The pipeline must not start a third review.
+    assert review_mock.call_count == 2
+
+    # Both permitted rounds can perform a fix.
+    assert fixer_mock.call_count == 2
+
+    output = capsys.readouterr().out
+
+    assert "Reached max rounds; human review is required." in output
+
+
+
+def test_pipeline_skips_repeated_finding_but_fixes_new_finding(
+    monkeypatch,
+    mock_settings,
+    capsys,
+):
+    repeated_finding_round_1 = LineCommentItem(
+        path="src/example.py",
+        line=10,
+        severity="MAJOR",
+        body="Validate the input before processing.",
+    )
+
+    # Same finding, but at a different line after the first fix.
+    repeated_finding_round_2 = LineCommentItem(
+        path="src/example.py",
+        line=15,
+        severity="MAJOR",
+        body="Validate the input before processing.",
+    )
+
+    new_finding = LineCommentItem(
+        path="src/service.py",
+        line=25,
+        severity="CRITICAL",
+        body="Handle the database exception.",
+    )
+
+    review_mock = Mock(
+        side_effect=[
+            make_review(
+                summary="First review.",
+                comments=[repeated_finding_round_1],
+                head_sha="initial-sha",
+            ),
+            make_review(
+                summary="Repeated and new findings.",
+                comments=[
+                    repeated_finding_round_2,
+                    new_finding,
+                ],
+                head_sha="first-fix-sha",
+            ),
+        ]
+    )
+
+    fixer_mock = Mock(side_effect=[1, 1])
+
+    monkeypatch.setattr(pipeline, "run_review", review_mock)
+    monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
+
+    pipeline.run_pr_loop(
+        repo_path=Path("/tmp/fake-repo"),
+        repo_full_name="owner/repo",
+        pr_number=42,
+        max_rounds=2,
+    )
+
+    assert review_mock.call_count == 2
+    assert fixer_mock.call_count == 2
+
+    first_fix_kwargs = fixer_mock.call_args_list[0].kwargs
+    second_fix_kwargs = fixer_mock.call_args_list[1].kwargs
+
+    # Round 1 sends the original finding to the fixer.
+    assert first_fix_kwargs["findings"] == [
+        repeated_finding_round_1
+    ]
+
+    # Round 2 must exclude the repeated finding.
+    assert second_fix_kwargs["findings"] == [new_finding]
+
+    assert second_fix_kwargs["expected_head_sha"] == "first-fix-sha"
+
+    output = capsys.readouterr().out
+
+    assert "1 finding(s) reappeared" in output
+    assert "require human review" in output
+
+
+def test_pipeline_stops_when_only_repeated_findings_remain(
+    monkeypatch,
+    mock_settings,
+    capsys,
+):
+    finding_round_1 = LineCommentItem(
+        path="src/example.py",
+        line=10,
+        severity="MAJOR",
+        body="Validate the input before processing.",
+    )
+
+    # Same finding at a different line.
+    finding_round_2 = LineCommentItem(
+        path="src/example.py",
+        line=20,
+        severity="MAJOR",
+        body="Validate the input before processing.",
+    )
+
+    review_mock = Mock(
+        side_effect=[
+            make_review(
+                summary="First review.",
+                comments=[finding_round_1],
+                head_sha="initial-sha",
+            ),
+            make_review(
+                summary="The same issue remains.",
+                comments=[finding_round_2],
+                head_sha="first-fix-sha",
+            ),
+        ]
+    )
+
+    fixer_mock = Mock(return_value=1)
+
+    monkeypatch.setattr(pipeline, "run_review", review_mock)
+    monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
+
+    pipeline.run_pr_loop(
+        repo_path=Path("/tmp/fake-repo"),
+        repo_full_name="owner/repo",
+        pr_number=42,
+        max_rounds=3,
+    )
+
+    # Two reviews: initial and after the first fix.
+    assert review_mock.call_count == 2
+
+    # The fixer must only run once.
+    fixer_mock.assert_called_once()
+
+    output = capsys.readouterr().out
+
+    assert "1 finding(s) reappeared" in output
+    assert "No new actionable findings remain" in output
+
 
 
 def test_pipeline_rejects_zero_max_rounds():
