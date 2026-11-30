@@ -103,7 +103,7 @@ def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list
           reviewThreads(first:100, after:$cursor) {
             pageInfo { hasNextPage endCursor }
             nodes {
-              id isResolved path line
+              id isResolved isOutdated path line
               comments(first:100) {
                 nodes { body author { login } }
               }
@@ -123,7 +123,11 @@ def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list
         if pr is None:
             raise ValueError(f"Pull request not found: {owner}/{repo_name}#{pr_number}")
         connection = pr["reviewThreads"]
-        output.extend(node for node in connection["nodes"] if not node["isResolved"])
+        output.extend(
+            node
+            for node in connection["nodes"]
+            if not node["isResolved"] and not node["isOutdated"]
+        )
         page = connection["pageInfo"]
         if not page["hasNextPage"]:
             return output

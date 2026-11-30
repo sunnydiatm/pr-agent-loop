@@ -263,6 +263,7 @@ def test_fetch_unresolved_threads_returns_unresolved_only(monkeypatch):
         "path": "src/example.py",
         "line": 10,
         "comments": {"nodes": []},
+        "isOutdated": False,
     }
 
     resolved = {
@@ -270,6 +271,16 @@ def test_fetch_unresolved_threads_returns_unresolved_only(monkeypatch):
         "isResolved": True,
         "path": "src/other.py",
         "line": 20,
+        "comments": {"nodes": []},
+        "isOutdated": False,
+    }
+
+    outdated = {
+        "id": "thread-3",
+        "isResolved": False,
+        "isOutdated": True,
+        "path": "src/old.py",
+        "line": 30,
         "comments": {"nodes": []},
     }
 
@@ -285,7 +296,7 @@ def test_fetch_unresolved_threads_returns_unresolved_only(monkeypatch):
             "repository": {
                 "pullRequest": {
                     "reviewThreads": {
-                        "nodes": [unresolved, resolved],
+                        "nodes": [unresolved, resolved, outdated],
                         "pageInfo": {
                             "hasNextPage": False,
                             "endCursor": None,
@@ -316,6 +327,7 @@ def test_fetch_unresolved_threads_handles_multiple_pages(monkeypatch):
         "isResolved": False,
         "path": "src/one.py",
         "line": 5,
+        "isOutdated": False,
     }
 
     second_thread = {
@@ -323,6 +335,7 @@ def test_fetch_unresolved_threads_handles_multiple_pages(monkeypatch):
         "isResolved": False,
         "path": "src/two.py",
         "line": 10,
+        "isOutdated": False,
     }
 
     calls = []
