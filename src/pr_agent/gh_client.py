@@ -39,14 +39,14 @@ def get_pr_diff_summary(
     repo_name: str,
     pr_number: int,
 ) -> tuple[str, str, list[dict[str, str]]]:
-    """Return PR head branch, head SHA, and changed files."""
+    """Return PR head branch, head SHA, and files from a consistent PR state."""
 
-    pr = _github().get_repo(
-        f"{owner}/{repo_name}"
-    ).get_pull(pr_number)
+    repository = _github().get_repo(f"{owner}/{repo_name}")
+    pr = repository.get_pull(pr_number)
 
     head_branch = pr.head.ref
     head_sha = pr.head.sha
+    base_sha = pr.base.sha
 
     files = [
         {
@@ -57,7 +57,41 @@ def get_pr_diff_summary(
         for item in pr.get_files()
     ]
 
+    # Confirm the PR did not change while its file list was being retrieved.
+    latest_pr = repository.get_pull(pr_number)
+
+    if (
+        latest_pr.head.sha != head_sha
+        or latest_pr.base.sha != base_sha
+    ):
+        raise RuntimeError(
+            "Pull request changed while retrieving its diff. "
+            "Please run the review again."
+        )
+
     return head_branch, head_sha, files
+
+
+def get_file_contents(
+    owner: str,
+    repo_name: str,
+    path: str,
+    ref: str,
+) -> str:
+    """Return a text file's contents at a specific Git reference."""
+
+    repository = _github().get_repo(f"{owner}/{repo_name}")
+    content = repository.get_contents(path, ref=ref)
+
+    if isinstance(content, list):
+        raise ValueError(f"Expected a file but found a directory: {path}")
+
+    if content.encoding != "base64":
+        raise ValueError(
+            f"Unsupported encoding for GitHub file: {path}"
+        )
+
+    return content.decoded_content.decode("utf-8")
 
 def get_pr_head(
     owner: str,

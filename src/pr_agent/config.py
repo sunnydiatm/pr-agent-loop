@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import json
+
 from dataclasses import dataclass
 from typing import Literal
 
@@ -19,6 +21,27 @@ def _positive_int(name: str, default: int) -> int:
         raise ValueError(f"{name} must be >= 1")
     return value
 
+def _command_from_env(name: str) -> tuple[str, ...] | None:
+    raw = os.getenv(name)
+
+    if not raw:
+        return None
+
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{name} must be a valid JSON array") from exc
+
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(item, str) or not item.strip() for item in value)
+    ):
+        raise ValueError(
+            f"{name} must be a non-empty JSON array of non-empty strings"
+        )
+
+    return tuple(value)
 
 @dataclass(frozen=True)
 class Settings:
@@ -34,6 +57,7 @@ class Settings:
     max_rounds: int
     max_threads_per_pass: int
     trusted_review_authors: frozenset[str]
+    fixer_test_command: tuple[str, ...] | None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -60,6 +84,7 @@ class Settings:
             max_rounds=_positive_int("MAX_ROUNDS", 3),
             max_threads_per_pass=_positive_int("MAX_THREADS_PER_PASS", 5),
             trusted_review_authors=frozenset(authors),
+            fixer_test_command=_command_from_env("FIXER_TEST_COMMAND"),
         )
 
     def validate_for_runtime(self) -> None:

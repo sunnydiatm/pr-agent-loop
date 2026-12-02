@@ -123,6 +123,8 @@ def mock_external_services(monkeypatch, reviewed_sha):
     Mock external services while leaving all Git operations real.
     """
 
+    monkeypatch.setattr("builtins.input", lambda _prompt: "YES")
+
     monkeypatch.setattr(
         fixer,
         "get_pr_head",
@@ -184,6 +186,7 @@ def test_real_git_fix_commits_and_pushes_only_intended_file(
         findings=[finding],
         expected_branch=BRANCH,
         expected_head_sha=reviewed_sha,
+        fixer_test_command=("python", "-c", "pass"),
     )
 
     # One file was changed.
@@ -235,6 +238,49 @@ def test_real_git_fix_commits_and_pushes_only_intended_file(
     assert fixer.get_pr_head.call_count == 3
 
 
+def test_real_git_fix_does_not_commit_or_push_without_approval(
+    git_repositories,
+    finding,
+    successful_plan,
+    monkeypatch,
+):
+    repo_path = git_repositories["repo_path"]
+    remote_path = git_repositories["remote_path"]
+    source_file = git_repositories["source_file"]
+    reviewed_sha = git_repositories["reviewed_sha"]
+    original_content = source_file.read_text(encoding="utf-8")
+
+    mock_external_services(monkeypatch, reviewed_sha)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "NO")
+    monkeypatch.setattr(
+        fixer,
+        "_generate_valid_plan",
+        Mock(return_value=successful_plan),
+    )
+
+    result = fixer.run_fix_pass(
+        repo_path=repo_path,
+        repo_full_name="owner/repo",
+        pr_number=1,
+        findings=[finding],
+        expected_branch=BRANCH,
+        expected_head_sha=reviewed_sha,
+        fixer_test_command=("python", "-c", "pass"),
+    )
+
+    assert result == 0
+    assert source_file.read_text(encoding="utf-8") == original_content
+    assert git(["rev-parse", "HEAD"], repo_path) == reviewed_sha
+    assert git(["status", "--porcelain"], repo_path) == ""
+
+    remote_head = git(
+        ["--git-dir", str(remote_path), "rev-parse", f"refs/heads/{BRANCH}"],
+        repo_path,
+    )
+    assert remote_head == reviewed_sha
+    fixer.get_pr_head.assert_called_once()
+
+
 def test_fix_pass_rejects_dirty_real_working_tree(
     git_repositories,
     finding,
@@ -260,6 +306,7 @@ def test_fix_pass_rejects_dirty_real_working_tree(
             findings=[finding],
             expected_branch=BRANCH,
             expected_head_sha=reviewed_sha,
+            fixer_test_command=("python", "-c", "pass"),
         )
 
     # No commit should have been created.
@@ -293,6 +340,7 @@ def test_fix_pass_rejects_wrong_real_local_branch(
             findings=[finding],
             expected_branch=BRANCH,
             expected_head_sha=reviewed_sha,
+            fixer_test_command=("python", "-c", "pass"),
         )
 
     # No commit was created.
@@ -329,6 +377,7 @@ def test_fix_pass_rejects_wrong_real_local_commit_sha(
             findings=[finding],
             expected_branch=BRANCH,
             expected_head_sha="incorrect-reviewed-sha",
+            fixer_test_command=("python", "-c", "pass"),
         )
 
     # The real repository remains unchanged.
@@ -365,6 +414,7 @@ def test_fix_pass_rejects_changed_remote_pr_head(
             findings=[finding],
             expected_branch=BRANCH,
             expected_head_sha=reviewed_sha,
+            fixer_test_command=("python", "-c", "pass"),
         )
 
     # No files, commits or pushes should be changed.

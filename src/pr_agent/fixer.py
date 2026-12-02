@@ -5,6 +5,8 @@ import stat
 import ast
 import os
 import tempfile
+import subprocess
+
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -196,6 +198,89 @@ def _rollback_changes(
         errors.append(f"Could not reset Git staging: {exc}")
 
     return errors
+
+
+def _run_fixer_tests(
+    command: tuple[str, ...],
+    repo_path: Path,
+    timeout: int = 300,
+) -> None:
+    """Run the configured test command before allowing a commit."""
+
+    print(f"Running fixer tests: {' '.join(command)}")
+
+    try:
+        result = subprocess.run(
+            command,
+            cwd=repo_path,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"Fixer tests timed out after {timeout} seconds. "
+            "Changes will be rolled back."
+        ) from exc
+    except OSError as exc:
+        raise RuntimeError(
+            f"Could not start fixer tests: {exc}. "
+            "Changes will be rolled back."
+        ) from exc
+
+    if result.stdout:
+        print(result.stdout)
+
+    if result.stderr:
+        print(result.stderr)
+
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"Fixer tests failed with exit code {result.returncode}. "
+            "Changes will be rolled back."
+        )
+
+    print("Fixer tests passed.")
+
+
+def _request_commit_approval(
+    repo_path: Path,
+    changed: list[tuple[str, Path]],
+) -> bool:
+    """Display the exact proposed diff and require explicit human approval."""
+
+    changed_paths = [relative for relative, _ in changed]
+
+    print("\nProposed fixer changes:")
+    for relative in changed_paths:
+        print(f"  - {relative}")
+
+    diff = run_git(
+        [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--",
+            *changed_paths,
+        ],
+        repo_path,
+    )
+
+    print("\nProposed diff:")
+    print(diff or "(Git returned no diff output.)")
+
+    try:
+        response = input(
+            "\nType YES to commit and push these changes, "
+            "or anything else to discard them: "
+        )
+    except EOFError:
+        # Non-interactive execution must fail closed.
+        response = ""
+
+    return response == "YES"
 
 
 def _python_validation_errors(
@@ -409,6 +494,7 @@ def run_fix_pass(
     expected_head_sha: str,
     provider: str | None = None,
     allowed_branches: set[str] | None = None,
+    fixer_test_command: tuple[str, ...] | None,
 ) -> int:
     """
     Fix only the findings supplied by the latest PR review.
@@ -425,6 +511,11 @@ def run_fix_pass(
     if not findings:
         print("No findings supplied by the latest review.")
         return 0
+
+    if not fixer_test_command:
+        raise ValueError(
+            "FIXER_TEST_COMMAND must be configured before fixes can be applied"
+        )
 
     repo_path = ensure_repository(repo_path)
     ensure_clean_worktree(repo_path)
@@ -597,6 +688,43 @@ def run_fix_pass(
 
         if not changed:
             return 0
+
+        _run_fixer_tests(
+            command=fixer_test_command,
+            repo_path=repo_path,
+        )
+
+        # Tests passing is not sufficient: a human must approve the exact diff.
+        if not _request_commit_approval(repo_path, changed):
+            rollback_errors = _rollback_changes(
+                changed,
+                originals,
+                repo_path,
+            )
+            changed.clear()
+
+            if rollback_errors:
+                raise RuntimeError(
+                    "Approval was declined, but rollback encountered errors:\n"
+                    + "\n".join(rollback_errors)
+                )
+
+            print(
+                "Approval declined. Changes were rolled back; "
+                "nothing was committed or pushed."
+            )
+            return 0
+
+        # Ensure the files still contain the approved patch before staging.
+        for patch, target in patches_to_apply:
+            expected_content = patch.new_content
+            if expected_content and not expected_content.endswith("\n"):
+                expected_content += "\n"
+            if target.read_bytes() != expected_content.encode("utf-8"):
+                raise RuntimeError(
+                    f"File changed while awaiting approval: {patch.path}. "
+                    "Refusing to commit an unapproved change."
+                )
 
         # Stage only exact paths returned by the validated model.
         for relative, _ in changed:

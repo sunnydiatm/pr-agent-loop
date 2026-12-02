@@ -108,3 +108,44 @@ def test_positive_int_returns_environment_value(monkeypatch):
     monkeypatch.setenv("MAX_ROUNDS", "7")
 
     assert _positive_int("MAX_ROUNDS", 3) == 7
+
+def test_settings_loads_fixer_test_command(monkeypatch):
+    monkeypatch.setenv(
+        "FIXER_TEST_COMMAND",
+        '["python", "-m", "pytest", "-q"]',
+    )
+
+    settings = Settings.from_env()
+
+    assert settings.fixer_test_command == (
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+    )
+
+
+def test_settings_fixer_test_command_defaults_to_none(monkeypatch):
+    monkeypatch.delenv("FIXER_TEST_COMMAND", raising=False)
+
+    settings = Settings.from_env()
+
+    assert settings.fixer_test_command is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "invalid-json",
+        "{}",
+        "[]",
+        '["python", ""]',
+        '[1, 2]',
+        '"pytest"',
+    ],
+)
+def test_settings_rejects_invalid_fixer_test_command(monkeypatch, value):
+    monkeypatch.setenv("FIXER_TEST_COMMAND", value)
+
+    with pytest.raises(ValueError, match="FIXER_TEST_COMMAND"):
+        Settings.from_env()

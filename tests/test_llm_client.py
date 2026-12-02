@@ -4,6 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from pydantic import ValidationError
+
+from src.pr_agent.schemas import FindingVerificationResult
+
 from src.pr_agent import llm_client
 from src.pr_agent.schemas import ReviewResult
 
@@ -296,4 +300,30 @@ def test_generate_structured_propagates_api_errors(monkeypatch):
             system_prompt="System",
             user_prompt="User",
             schema=ReviewResult,
+        )
+
+def test_generate_structured_rejects_unexpected_schema_fields(monkeypatch):
+    content = json.dumps({
+        "findings": [
+            {
+                "index": 0,
+                "verdict": "VALID",
+                "reason": "Supported.",
+            }
+        ]
+    })
+
+    monkeypatch.setattr(
+        llm_client,
+        "_client_for",
+        lambda provider: make_fake_client(content),
+    )
+
+    with pytest.raises(ValidationError):
+        llm_client.generate_structured(
+            provider="ollama",
+            model="test-model",
+            system_prompt="System",
+            user_prompt="User",
+            schema=FindingVerificationResult,
         )

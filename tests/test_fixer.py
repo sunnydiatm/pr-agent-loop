@@ -12,7 +12,7 @@ from src.pr_agent.schemas import FilePatch, FixResult, LineCommentItem
 
 REVIEWED_BRANCH = "feat/test"
 REVIEWED_SHA = "reviewed-sha"
-
+REAL_RUN_FIXER_TESTS = fixer._run_fixer_tests
 
 @pytest.fixture(autouse=True)
 def mock_github_pr_head(monkeypatch):
@@ -22,6 +22,10 @@ def mock_github_pr_head(monkeypatch):
         "get_pr_head",
         Mock(return_value=(REVIEWED_BRANCH, REVIEWED_SHA)),
     )
+    # Never execute a real test suite from unit tests.
+    monkeypatch.setattr(fixer, "_run_fixer_tests", Mock())
+    # Existing positive-path tests explicitly simulate an approved change.
+    monkeypatch.setattr("builtins.input", lambda _prompt: "YES")
 
 
 @pytest.fixture
@@ -204,12 +208,35 @@ def test_run_fix_pass_returns_zero_when_no_findings(monkeypatch):
         repo_path=Path("/tmp/fake-repo"),
         repo_full_name="owner/repo",
         pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
         expected_branch=REVIEWED_BRANCH,
         expected_head_sha=REVIEWED_SHA,
         findings=[],
     )
 
     assert result == 0
+    repository_mock.assert_not_called()
+
+
+def test_run_fix_pass_rejects_missing_test_command(
+    tmp_path,
+    monkeypatch,
+    finding,
+):
+    repository_mock = Mock()
+    monkeypatch.setattr(fixer, "ensure_repository", repository_mock)
+
+    with pytest.raises(ValueError, match="FIXER_TEST_COMMAND must be configured"):
+        fixer.run_fix_pass(
+            repo_path=tmp_path,
+            repo_full_name="owner/repo",
+            pr_number=1,
+            fixer_test_command=None,
+            expected_branch=REVIEWED_BRANCH,
+            expected_head_sha=REVIEWED_SHA,
+            findings=[finding],
+        )
+
     repository_mock.assert_not_called()
 
 
@@ -222,6 +249,7 @@ def test_run_fix_pass_rejects_negative_thread_limit(finding):
             repo_path=Path("/tmp/fake-repo"),
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             max_threads_per_pass=-1,
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
@@ -238,6 +266,7 @@ def test_run_fix_pass_rejects_invalid_repository_name(finding):
             repo_path=Path("/tmp/fake-repo"),
             repo_full_name="invalid-repository-name",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -317,6 +346,7 @@ def test_fix_pass_uses_latest_findings_and_pushes_changes(
         repo_path=tmp_path,
         repo_full_name="owner/repo",
         pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
         expected_branch=REVIEWED_BRANCH,
         expected_head_sha=REVIEWED_SHA,
         findings=[finding],
@@ -449,6 +479,7 @@ def test_fix_pass_replies_only_to_matching_latest_review_thread(
         repo_path=tmp_path,
         repo_full_name="owner/repo",
         pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
         expected_branch=REVIEWED_BRANCH,
         expected_head_sha=REVIEWED_SHA,
         findings=[finding],
@@ -640,6 +671,7 @@ def test_fix_pass_restores_original_file_when_write_fails(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -710,6 +742,7 @@ def test_fix_pass_restores_original_file_when_commit_fails(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -780,6 +813,7 @@ def test_fix_pass_preserves_local_commit_when_push_fails(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -859,6 +893,7 @@ def test_fix_pass_rejects_remote_sha_change_before_commit(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -942,6 +977,7 @@ def test_fix_pass_preserves_commit_if_remote_sha_changes_before_push(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch=REVIEWED_BRANCH,
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -1037,6 +1073,7 @@ def test_fix_pass_rejects_file_changed_during_llm_generation(
             repo_path=tmp_path,
             repo_full_name="owner/repo",
             pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
             expected_branch="feature/test",
             expected_head_sha=REVIEWED_SHA,
             findings=[finding],
@@ -1173,6 +1210,7 @@ def test_fix_pass_skips_unchanged_patch(
         repo_path=tmp_path,
         repo_full_name="owner/repo",
         pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
         expected_branch=REVIEWED_BRANCH,
         expected_head_sha=REVIEWED_SHA,
         findings=[finding],
@@ -1238,6 +1276,7 @@ def test_fix_pass_skips_all_unchanged_patches(
         repo_path=tmp_path,
         repo_full_name="owner/repo",
         pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
         expected_branch=REVIEWED_BRANCH,
         expected_head_sha=REVIEWED_SHA,
         findings=[finding],
@@ -1265,3 +1304,177 @@ def test_safe_target_rejects_noncanonical_paths(tmp_path, raw_path):
             raw_path,
             {"src/example.py"},
         )
+
+
+def test_run_fixer_tests_executes_configured_command(tmp_path, monkeypatch):
+    command = ("python", "-m", "pytest", "-q")
+    completed = Mock(returncode=0, stdout="3 passed", stderr="")
+    run_mock = Mock(return_value=completed)
+    monkeypatch.setattr(fixer.subprocess, "run", run_mock)
+    monkeypatch.setattr(fixer, "_run_fixer_tests", REAL_RUN_FIXER_TESTS)
+
+    fixer._run_fixer_tests(command, tmp_path)
+
+    run_mock.assert_called_once_with(
+        command,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+
+def test_run_fixer_tests_rejects_nonzero_exit_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fixer.subprocess,
+        "run",
+        Mock(return_value=Mock(returncode=1, stdout="failed", stderr="")),
+    )
+    monkeypatch.setattr(fixer, "_run_fixer_tests", REAL_RUN_FIXER_TESTS)
+
+    with pytest.raises(RuntimeError, match="tests failed with exit code 1"):
+        fixer._run_fixer_tests(("python", "-m", "pytest"), tmp_path)
+
+
+def test_run_fixer_tests_rejects_timeout(tmp_path, monkeypatch):
+    command = ("python", "-m", "pytest")
+    monkeypatch.setattr(
+        fixer.subprocess,
+        "run",
+        Mock(
+            side_effect=fixer.subprocess.TimeoutExpired(
+                cmd=command,
+                timeout=300,
+            )
+        ),
+    )
+    monkeypatch.setattr(fixer, "_run_fixer_tests", REAL_RUN_FIXER_TESTS)
+
+    with pytest.raises(RuntimeError, match="timed out after 300 seconds"):
+        fixer._run_fixer_tests(command, tmp_path)
+
+
+def test_run_fixer_tests_rejects_command_start_failure(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        fixer.subprocess,
+        "run",
+        Mock(side_effect=OSError("executable not found")),
+    )
+    monkeypatch.setattr(fixer, "_run_fixer_tests", REAL_RUN_FIXER_TESTS)
+
+    with pytest.raises(RuntimeError, match="Could not start fixer tests"):
+        fixer._run_fixer_tests(("missing-test-runner",), tmp_path)
+
+
+def test_fix_pass_rolls_back_when_tests_fail(
+    tmp_path,
+    monkeypatch,
+    finding,
+):
+    source_file = tmp_path / "src" / "example.py"
+    source_file.parent.mkdir()
+    original_content = "def greet(name):\n    return name\n"
+    source_file.write_text(original_content, encoding="utf-8")
+
+    monkeypatch.setattr(fixer, "ensure_repository", lambda path: path)
+    monkeypatch.setattr(fixer, "ensure_clean_worktree", lambda path: None)
+    monkeypatch.setattr(fixer, "_safe_branch", lambda *args: REVIEWED_BRANCH)
+
+    plan = FixResult(
+        commit_message="Update greeting",
+        reply_summary="Updated greeting.",
+        file_patches=[
+            FilePatch(
+                path="src/example.py",
+                new_content="def greet(name):\n    return 'hello'\n",
+            )
+        ],
+    )
+    monkeypatch.setattr(fixer, "_generate_valid_plan", Mock(return_value=plan))
+
+    git_events = []
+
+    def fake_run_git(args, cwd, **kwargs):
+        git_events.append(tuple(args))
+        if args == ["rev-parse", "HEAD"]:
+            return REVIEWED_SHA
+        return ""
+
+    monkeypatch.setattr(fixer, "run_git", fake_run_git)
+    monkeypatch.setattr(
+        fixer,
+        "_run_fixer_tests",
+        Mock(side_effect=RuntimeError("Fixer tests failed")),
+    )
+
+    with pytest.raises(RuntimeError, match="Fixer tests failed"):
+        fixer.run_fix_pass(
+            repo_path=tmp_path,
+            repo_full_name="owner/repo",
+            pr_number=1,
+            fixer_test_command=("python", "-m", "pytest", "-q"),
+            expected_branch=REVIEWED_BRANCH,
+            expected_head_sha=REVIEWED_SHA,
+            findings=[finding],
+        )
+
+    assert source_file.read_text(encoding="utf-8") == original_content
+    assert ("reset",) in git_events
+    assert not any(event[0] in {"add", "commit", "push"} for event in git_events)
+
+
+def test_fix_pass_rolls_back_when_commit_approval_is_rejected(
+    tmp_path,
+    monkeypatch,
+    finding,
+):
+    source_file = tmp_path / "src" / "example.py"
+    source_file.parent.mkdir()
+    original_content = "def greet(name):\n    return name\n"
+    source_file.write_text(original_content, encoding="utf-8")
+
+    monkeypatch.setattr(fixer, "ensure_repository", lambda path: path)
+    monkeypatch.setattr(fixer, "ensure_clean_worktree", lambda path: None)
+    monkeypatch.setattr(fixer, "_safe_branch", lambda *args: REVIEWED_BRANCH)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "NO")
+
+    plan = FixResult(
+        commit_message="Update greeting",
+        reply_summary="Updated greeting.",
+        file_patches=[
+            FilePatch(
+                path="src/example.py",
+                new_content="def greet(name):\n    return 'hello'\n",
+            )
+        ],
+    )
+    monkeypatch.setattr(fixer, "_generate_valid_plan", Mock(return_value=plan))
+
+    git_events = []
+
+    def fake_run_git(args, cwd, **kwargs):
+        git_events.append(tuple(args))
+        if args == ["rev-parse", "HEAD"]:
+            return REVIEWED_SHA
+        if args[:1] == ["diff"]:
+            return "diff --git a/src/example.py b/src/example.py"
+        return ""
+
+    monkeypatch.setattr(fixer, "run_git", fake_run_git)
+
+    result = fixer.run_fix_pass(
+        repo_path=tmp_path,
+        repo_full_name="owner/repo",
+        pr_number=1,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
+        expected_branch=REVIEWED_BRANCH,
+        expected_head_sha=REVIEWED_SHA,
+        findings=[finding],
+    )
+
+    assert result == 0
+    assert source_file.read_text(encoding="utf-8") == original_content
+    assert any(event[0] == "diff" for event in git_events)
+    assert ("reset",) in git_events
+    assert not any(event[0] in {"add", "commit", "push"} for event in git_events)

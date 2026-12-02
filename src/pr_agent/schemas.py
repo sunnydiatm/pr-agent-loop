@@ -10,6 +10,49 @@ class LineCommentItem(BaseModel):
     body: str = Field(min_length=1)
 
 
+class FindingVerdict(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    finding_index: int = Field(
+        ge=0,
+        description="Zero-based index of the candidate finding",
+    )
+    verdict: Literal["VALID", "INVALID", "UNCERTAIN"]
+    reason: str = Field(min_length=1)
+
+
+class FindingVerificationResult(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    verdicts: list[FindingVerdict]
+
+    @model_validator(mode="after")
+    def require_unique_indexes(self) -> "FindingVerificationResult":
+        indexes = [
+            item.finding_index
+            for item in self.verdicts
+        ]
+        if len(indexes) != len(set(indexes)):
+            raise ValueError(
+                "Finding verification contains duplicate indexes"
+            )
+        return self
+
+    def validate_for_candidates(self, candidate_count: int) -> None:
+        expected = set(range(candidate_count))
+        actual = {
+            item.finding_index
+            for item in self.verdicts
+        }
+
+        if actual != expected:
+            raise ValueError(
+                "Finding verification must contain exactly one verdict "
+                f"for every candidate. Expected indexes: {sorted(expected)}; "
+                f"received indexes: {sorted(actual)}"
+            )
+
+
 class ReviewResult(BaseModel):
     summary: str = Field(min_length=1)
     approve: bool = False

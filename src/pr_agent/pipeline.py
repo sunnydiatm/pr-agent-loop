@@ -112,6 +112,7 @@ def run_pr_loop(
             model=fixer_model,
             max_threads_per_pass=settings.max_threads_per_pass,
             provider=settings.fixer_provider,
+            fixer_test_command=settings.fixer_test_command,
             findings=findings_to_fix,
             expected_branch=review.head_branch,
             expected_head_sha=review.head_sha,

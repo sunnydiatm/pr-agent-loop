@@ -132,6 +132,8 @@ def test_get_pr_diff_summary_returns_head_sha_and_files(monkeypatch):
     file_two.patch = None
 
     pull_request = Mock()
+    pull_request.base.ref = "main"
+    pull_request.base.sha = "base123"
     pull_request.head.ref = "feat/agent-pr-test"
     pull_request.head.sha = "abc123"
     pull_request.get_files.return_value = [file_one, file_two]
@@ -171,7 +173,8 @@ def test_get_pr_diff_summary_returns_head_sha_and_files(monkeypatch):
     assert sha == "abc123"
 
     github.get_repo.assert_called_once_with("owner/repo")
-    repository.get_pull.assert_called_once_with(42)
+    assert repository.get_pull.call_count == 2
+    repository.get_pull.assert_any_call(42)
 
 
 def test_post_review_comments_with_commit(monkeypatch):
@@ -491,3 +494,110 @@ def test_resolve_review_thread_returns_false_when_not_resolved(
     result = gh_client.resolve_review_thread("thread-123")
 
     assert result is False
+
+def test_get_file_contents_returns_decoded_content(monkeypatch):
+    file_content = Mock()
+    file_content.encoding = "base64"
+    file_content.decoded_content = b"def greet(name):\n    return name\n"
+
+    repository = Mock()
+    repository.get_contents.return_value = file_content
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: github,
+    )
+
+    result = gh_client.get_file_contents(
+        "owner",
+        "repo",
+        "src/example.py",
+        "abc123",
+    )
+
+    assert result == "def greet(name):\n    return name\n"
+    repository.get_contents.assert_called_once_with(
+        "src/example.py",
+        ref="abc123",
+    )
+
+
+def test_get_file_contents_rejects_directory(monkeypatch):
+    repository = Mock()
+    repository.get_contents.return_value = []
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: github,
+    )
+
+    with pytest.raises(ValueError, match="directory"):
+        gh_client.get_file_contents(
+            "owner",
+            "repo",
+            "src",
+            "abc123",
+        )
+
+
+def test_get_file_contents_rejects_unsupported_encoding(monkeypatch):
+    file_content = Mock()
+    file_content.encoding = "none"
+
+    repository = Mock()
+    repository.get_contents.return_value = file_content
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: github,
+    )
+
+    with pytest.raises(ValueError, match="Unsupported encoding"):
+        gh_client.get_file_contents(
+            "owner",
+            "repo",
+            "src/example.py",
+            "abc123",
+        )
+
+
+def test_get_pr_diff_summary_rejects_pr_change_during_file_retrieval(
+    monkeypatch,
+):
+    first_pr = Mock()
+    first_pr.head.ref = "feature"
+    first_pr.head.sha = "head123"
+    first_pr.base.sha = "base123"
+    first_pr.get_files.return_value = []
+
+    changed_pr = Mock()
+    changed_pr.head.ref = "feature"
+    changed_pr.head.sha = "head456"
+    changed_pr.base.sha = "base123"
+
+    repository = Mock()
+    repository.get_pull.side_effect = [first_pr, changed_pr]
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: github,
+    )
+
+    with pytest.raises(RuntimeError, match="changed while retrieving"):
+        gh_client.get_pr_diff_summary("owner", "repo", 42)

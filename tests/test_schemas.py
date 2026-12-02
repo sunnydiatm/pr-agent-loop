@@ -7,6 +7,8 @@ from src.pr_agent.schemas import (
     FixResult,
     LineCommentItem,
     ReviewResult,
+    FindingVerdict,
+    FindingVerificationResult,
 )
 
 
@@ -118,4 +120,96 @@ def test_fix_result_rejects_duplicate_paths():
                     new_content="print('second')",
                 ),
             ],
+        )
+
+def test_finding_verification_accepts_valid_verdicts():
+    result = FindingVerificationResult(
+        verdicts=[
+            FindingVerdict(
+                finding_index=0,
+                verdict="VALID",
+                reason="The code demonstrates the reported defect.",
+            ),
+            FindingVerdict(
+                finding_index=1,
+                verdict="INVALID",
+                reason="The implementation handles this case.",
+            ),
+        ]
+    )
+
+    result.validate_for_candidates(2)
+
+
+def test_finding_verification_rejects_duplicate_indexes():
+    with pytest.raises(ValidationError):
+        FindingVerificationResult(
+            verdicts=[
+                FindingVerdict(
+                    finding_index=0,
+                    verdict="VALID",
+                    reason="Supported.",
+                ),
+                FindingVerdict(
+                    finding_index=0,
+                    verdict="INVALID",
+                    reason="Contradicted.",
+                ),
+            ]
+        )
+
+
+def test_finding_verification_rejects_missing_verdict():
+    result = FindingVerificationResult(
+        verdicts=[
+            FindingVerdict(
+                finding_index=0,
+                verdict="VALID",
+                reason="Supported.",
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="exactly one verdict"):
+        result.validate_for_candidates(2)
+
+
+def test_finding_verification_rejects_unexpected_index():
+    result = FindingVerificationResult(
+        verdicts=[
+            FindingVerdict(
+                finding_index=2,
+                verdict="VALID",
+                reason="Supported.",
+            )
+        ]
+    )
+
+    with pytest.raises(ValueError, match="exactly one verdict"):
+        result.validate_for_candidates(1)
+
+def test_finding_verification_rejects_wrong_top_level_field():
+    with pytest.raises(ValidationError):
+        FindingVerificationResult.model_validate(
+            {
+                "findings": [
+                    {
+                        "index": 0,
+                        "verdict": "VALID",
+                        "reason": "Supported.",
+                    }
+                ]
+            }
+        )
+
+
+def test_finding_verdict_rejects_unexpected_fields():
+    with pytest.raises(ValidationError):
+        FindingVerdict.model_validate(
+            {
+                "finding_index": 0,
+                "verdict": "VALID",
+                "reason": "Supported.",
+                "extra_field": "unexpected",
+            }
         )

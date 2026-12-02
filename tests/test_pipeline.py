@@ -35,6 +35,7 @@ def mock_settings(monkeypatch):
         reviewer_provider="openrouter",
         fixer_provider="ollama",
         max_threads_per_pass=5,
+        fixer_test_command=("python", "-m", "pytest", "-q"),
     )
 
     monkeypatch.setattr(
@@ -524,7 +525,8 @@ def test_main_uses_environment_defaults(monkeypatch, tmp_path):
     monkeypatch.setattr(
         pipeline.Settings,
         "from_env",
-        lambda: SimpleNamespace(max_rounds=4),
+        lambda: SimpleNamespace(max_rounds=4,
+        fixer_test_command=("python", "-m", "pytest", "-q")),
     )
 
     def fake_run_pr_loop(*args, **kwargs):
@@ -552,7 +554,8 @@ def test_main_uses_command_line_overrides(monkeypatch, tmp_path):
     monkeypatch.setattr(
         pipeline.Settings,
         "from_env",
-        lambda: SimpleNamespace(max_rounds=4),
+        lambda: SimpleNamespace(max_rounds=4,
+        fixer_test_command=("python", "-m", "pytest", "-q")),
     )
 
     def fake_run_pr_loop(*args, **kwargs):
@@ -591,7 +594,8 @@ def test_main_rejects_zero_max_rounds(monkeypatch, tmp_path):
     monkeypatch.setattr(
         pipeline.Settings,
         "from_env",
-        lambda: SimpleNamespace(max_rounds=4),
+        lambda: SimpleNamespace(max_rounds=4,
+        fixer_test_command=("python", "-m", "pytest", "-q")),
     )
 
     monkeypatch.setattr(
@@ -626,7 +630,8 @@ def test_main_rejects_missing_required_configuration(monkeypatch):
     monkeypatch.setattr(
         pipeline.Settings,
         "from_env",
-        lambda: SimpleNamespace(max_rounds=3),
+        lambda: SimpleNamespace(max_rounds=3,
+        fixer_test_command=("python", "-m", "pytest", "-q")),
     )
 
     monkeypatch.delenv("TEST_PR_NUMBER", raising=False)
