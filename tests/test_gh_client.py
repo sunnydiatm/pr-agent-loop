@@ -601,3 +601,164 @@ def test_get_pr_diff_summary_rejects_pr_change_during_file_retrieval(
 
     with pytest.raises(RuntimeError, match="changed while retrieving"):
         gh_client.get_pr_diff_summary("owner", "repo", 42)
+
+
+
+def test_fetch_unresolved_threads_can_include_outdated(monkeypatch):
+    current = {
+        "id": "thread-current",
+        "isResolved": False,
+        "isOutdated": False,
+        "path": "src/current.py",
+        "line": 10,
+        "comments": {"nodes": []},
+    }
+
+    outdated = {
+        "id": "thread-outdated",
+        "isResolved": False,
+        "isOutdated": True,
+        "path": "src/old.py",
+        "line": None,
+        "comments": {
+            "nodes": [
+                {
+                    "id": "comment-1",
+                    "body": "**[MAJOR]** Old finding",
+                    "createdAt": "2026-12-01T10:00:00Z",
+                    "author": {"login": "review-bot"},
+                }
+            ]
+        },
+    }
+
+    resolved = {
+        "id": "thread-resolved",
+        "isResolved": True,
+        "isOutdated": True,
+        "path": "src/resolved.py",
+        "line": None,
+        "comments": {"nodes": []},
+    }
+
+    monkeypatch.setattr(
+        gh_client,
+        "_graphql",
+        lambda *args: {
+            "repository": {
+                "pullRequest": {
+                    "reviewThreads": {
+                        "nodes": [current, outdated, resolved],
+                        "pageInfo": {
+                            "hasNextPage": False,
+                            "endCursor": None,
+                        },
+                    }
+                }
+            }
+        },
+    )
+
+    result = gh_client.fetch_unresolved_threads(
+        "owner",
+        "repo",
+        42,
+        include_outdated=True,
+    )
+
+    assert result == [current, outdated]
+    assert result[1]["comments"]["nodes"][0]["author"]["login"] == "review-bot"
+
+
+def test_get_authenticated_user_login(monkeypatch):
+    fake_user = Mock()
+    fake_user.login = "review-bot"
+
+    fake_github = Mock()
+    fake_github.get_user.return_value = fake_user
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: fake_github,
+    )
+
+    assert gh_client.get_authenticated_user_login() == "review-bot"
+    fake_github.get_user.assert_called_once_with()
+
+
+def test_get_authenticated_user_login_rejects_empty_login(monkeypatch):
+    fake_user = Mock()
+    fake_user.login = ""
+
+    fake_github = Mock()
+    fake_github.get_user.return_value = fake_user
+
+    monkeypatch.setattr(
+        gh_client,
+        "_github",
+        lambda: fake_github,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Unable to determine authenticated GitHub user",
+    ):
+        gh_client.get_authenticated_user_login()
+
+
+def test_get_python_file_paths_returns_python_files(monkeypatch):
+    tree = Mock()
+    tree.truncated = False
+    tree.tree = [
+        Mock(path="src/app.py", type="blob"),
+        Mock(path="tests/test_app.py", type="blob"),
+        Mock(path="README.md", type="blob"),
+        Mock(path="src/package", type="tree"),
+        Mock(path=".hidden/module.py", type="blob"),
+    ]
+
+    repository = Mock()
+    repository.get_git_tree.return_value = tree
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(gh_client, "_github", lambda: github)
+
+    result = gh_client.get_python_file_paths(
+        "owner",
+        "repo",
+        "abc123",
+    )
+
+    assert result == [
+        "src/app.py",
+        "tests/test_app.py",
+    ]
+
+    repository.get_git_tree.assert_called_once_with(
+        "abc123",
+        recursive=True,
+    )
+
+
+def test_get_python_file_paths_rejects_truncated_tree(monkeypatch):
+    tree = Mock()
+    tree.truncated = True
+    tree.tree = []
+
+    repository = Mock()
+    repository.get_git_tree.return_value = tree
+
+    github = Mock()
+    github.get_repo.return_value = repository
+
+    monkeypatch.setattr(gh_client, "_github", lambda: github)
+
+    with pytest.raises(RuntimeError, match="truncated"):
+        gh_client.get_python_file_paths(
+            "owner",
+            "repo",
+            "abc123",
+        )

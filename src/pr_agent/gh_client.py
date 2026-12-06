@@ -20,6 +20,14 @@ def _github() -> Github:
     return Github(_token(), timeout=30)
 
 
+def get_authenticated_user_login() -> str:
+    """Return the login of the GitHub account used by this agent."""
+    login = _github().get_user().login
+    if not login:
+        raise RuntimeError("Unable to determine authenticated GitHub user")
+    return login
+
+
 def _graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
     response = requests.post(
         GRAPHQL_URL,
@@ -93,6 +101,32 @@ def get_file_contents(
 
     return content.decoded_content.decode("utf-8")
 
+
+def get_python_file_paths(
+    owner: str,
+    repo_name: str,
+    ref: str,
+) -> list[str]:
+    """Return Python file paths from a commit's complete Git tree."""
+
+    repository = _github().get_repo(f"{owner}/{repo_name}")
+    tree = repository.get_git_tree(ref, recursive=True)
+
+    if tree.truncated:
+        raise RuntimeError(
+            "GitHub returned a truncated repository tree. "
+            "Cannot safely complete reverse-dependency discovery."
+        )
+
+    return [
+        item.path
+        for item in tree.tree
+        if item.type == "blob"
+        and item.path.endswith(".py")
+        and not item.path.startswith(".")
+    ]
+
+
 def get_pr_head(
     owner: str,
     repo_name: str,
@@ -129,7 +163,20 @@ def post_review_comments(
         comments=comments,  # Always pass a list, including []
     )
 
-def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list[dict[str, Any]]:
+
+def fetch_unresolved_threads(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+    *,
+    include_outdated: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch unresolved PR review threads.
+
+    By default, outdated threads are excluded to preserve the existing
+    behaviour. Historical reconciliation can explicitly include them.
+    """
+
     query = """
     query($owner:String!, $name:String!, $number:Int!, $cursor:String) {
       repository(owner:$owner, name:$name) {
@@ -139,7 +186,9 @@ def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list
             nodes {
               id isResolved isOutdated path line
               comments(first:100) {
-                nodes { body author { login } }
+                nodes {
+                  id body createdAt author { login }
+                }
               }
             }
           }
@@ -147,25 +196,71 @@ def fetch_unresolved_threads(owner: str, repo_name: str, pr_number: int) -> list
       }
     }
     """
+
     cursor = None
     output: list[dict[str, Any]] = []
+
     while True:
-        data = _graphql(query, {
-            "owner": owner, "name": repo_name, "number": pr_number, "cursor": cursor
-        })
+        data = _graphql(
+            query,
+            {
+                "owner": owner,
+                "name": repo_name,
+                "number": pr_number,
+                "cursor": cursor,
+            },
+        )
+
         pr = data["repository"]["pullRequest"]
+
         if pr is None:
-            raise ValueError(f"Pull request not found: {owner}/{repo_name}#{pr_number}")
+            raise ValueError(
+                f"Pull request not found: {owner}/{repo_name}#{pr_number}"
+            )
+
         connection = pr["reviewThreads"]
+
         output.extend(
             node
             for node in connection["nodes"]
-            if not node["isResolved"] and not node["isOutdated"]
+            if not node["isResolved"]
+            and (include_outdated or not node["isOutdated"])
         )
+
         page = connection["pageInfo"]
+
         if not page["hasNextPage"]:
             return output
+
         cursor = page["endCursor"]
+
+
+
+def fetch_review_thread(thread_id: str) -> dict[str, Any] | None:
+    """Fetch the latest state of one GitHub PR review thread."""
+
+    query = """
+    query($threadId: ID!) {
+      node(id: $threadId) {
+        ... on PullRequestReviewThread {
+          id
+          isResolved
+          isOutdated
+          path
+          comments(first: 1) {
+            nodes {
+              id
+              body
+              author { login }
+            }
+          }
+        }
+      }
+    }
+    """
+
+    data = _graphql(query, {"threadId": thread_id})
+    return data.get("node")
 
 
 def reply_to_thread(thread_id: str, body: str) -> str:

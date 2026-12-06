@@ -33,6 +33,7 @@ def make_review(
 def mock_settings(monkeypatch):
     settings = SimpleNamespace(
         reviewer_provider="openrouter",
+        reviewer_model="review-model",
         fixer_provider="ollama",
         max_threads_per_pass=5,
         fixer_test_command=("python", "-m", "pytest", "-q"),
@@ -69,6 +70,26 @@ def test_pipeline_stops_when_latest_review_has_no_findings(
     monkeypatch.setattr(pipeline, "run_review", review_mock)
     monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
 
+    historical_assessment_mock = Mock(
+        return_value={
+            "head_branch": "feat/agent-pr-test",
+            "head_sha": "abc123",
+            "assessments": [],
+        }
+    )
+    historical_resolution_mock = Mock(return_value=[])
+
+    monkeypatch.setattr(
+        pipeline,
+        "assess_historical_threads",
+        historical_assessment_mock,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "resolve_verified_threads",
+        historical_resolution_mock,
+    )
+
     pipeline.run_pr_loop(
         repo_path=Path("/tmp/fake-repo"),
         repo_full_name="owner/repo",
@@ -78,6 +99,15 @@ def test_pipeline_stops_when_latest_review_has_no_findings(
 
     review_mock.assert_called_once()
     fixer_mock.assert_not_called()
+    historical_assessment_mock.assert_called_once_with(
+        owner="owner",
+        repo_name="repo",
+        pr_number=1,
+        provider="openrouter",
+        model="review-model",
+    )
+
+    historical_resolution_mock.assert_not_called()
 
 
 def test_pipeline_passes_latest_review_findings_and_metadata_to_fixer(
@@ -243,6 +273,27 @@ def test_pipeline_re_reviews_after_each_successful_fix_until_clean(
 
     monkeypatch.setattr(pipeline, "run_review", review_mock)
     monkeypatch.setattr(pipeline, "run_fix_pass", fixer_mock)
+
+    historical_assessment_mock = Mock(
+        return_value={
+            "head_branch": "feat/agent-pr-test",
+            "head_sha": "second-fix-sha",
+            "assessments": [],
+        }
+    )
+
+    historical_resolution_mock = Mock(return_value=[])
+
+    monkeypatch.setattr(
+        pipeline,
+        "assess_historical_threads",
+        historical_assessment_mock,
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "resolve_verified_threads",
+        historical_resolution_mock,
+    )
 
     pipeline.run_pr_loop(
         repo_path=Path("/tmp/fake-repo"),

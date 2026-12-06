@@ -7,12 +7,17 @@ from .gh_client import (
     get_file_contents,
     get_pr_diff_summary,
     get_pr_head,
+    get_python_file_paths,
     post_review_comments,
 )
 from .llm_client import generate_structured
 from .schemas import ReviewResult
 from .utils.diff_utils import changed_right_side_lines
 from .verifier import verify_findings
+from .repository_context import (
+    build_repository_context,
+    format_repository_context,
+)
 
 REVIEWER_SYSTEM = """
 You are a careful senior software engineer reviewing a GitHub pull request.
@@ -50,6 +55,17 @@ Special consideration for input validation:
 - A function that accepts arbitrary objects and safely handles
   non-string values may correctly use `object`, even if its
   docstring describes string-specific behaviour.
+Repository context may be supplied in addition to the PR diff.
+Use it to understand imports, callers, contracts, and tests.
+Only report defects introduced by the diff. A defect may be visible
+through the interaction between changed code and an unchanged dependency.
+Do not report pre-existing defects as introduced by this PR.
+Files outside the diff are supporting evidence, not valid inline-comment
+locations. Continue to comment only on changed right-side lines.
+
+Reverse-dependency discovery is bounded and may be incomplete.
+Use supplied callers as evidence, but do not assume that every caller
+in the repository has been discovered.
 
 Return JSON matching:
 {
@@ -99,12 +115,29 @@ def run_review(
     model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
     diff_text = "\n\n".join(diff_parts)
 
+    repository_context = build_repository_context(
+        owner,
+        repo_name,
+        files,
+        head_sha,
+        fetch_file=get_file_contents,
+        list_python_files=get_python_file_paths,
+    )
+
+    repository_context_text = format_repository_context(
+        repository_context
+    )
+
+    reviewer_prompt = diff_text
+    if repository_context_text:
+        reviewer_prompt += "\n\n" + repository_context_text
+
     # Stage 1: Generate candidate findings from the PR diff.
     result = generate_structured(
         provider=provider,  # type: ignore[arg-type]
         model=model,
         system_prompt=REVIEWER_SYSTEM,
-        user_prompt=diff_text,
+        user_prompt=reviewer_prompt,
         schema=ReviewResult,
     )
 
@@ -120,17 +153,18 @@ def run_review(
     uncertain_count = 0
 
     if candidates:
-        source_files = {
-            path: get_file_contents(
-                owner,
-                repo_name,
-                path,
-                head_sha,
-            )
-            for path in dict.fromkeys(
+        source_files = dict(repository_context)
+
+        for path in dict.fromkeys(
                 comment.path for comment in candidates
-            )
-        }
+        ):
+            if path not in source_files:
+                source_files[path] = get_file_contents(
+                    owner,
+                    repo_name,
+                    path,
+                    head_sha,
+                )
 
         verification = verify_findings(
             provider=provider,

@@ -9,6 +9,8 @@ from src.pr_agent.schemas import (
     ReviewResult,
 )
 
+class FakeNotFoundError(Exception):
+    status = 404
 
 @pytest.fixture(autouse=True)
 def mock_finding_verification(monkeypatch):
@@ -18,6 +20,12 @@ def mock_finding_verification(monkeypatch):
         lambda owner, repo_name, path, ref: (
             "def example(value):\n    return value\n"
         ),
+    )
+
+    monkeypatch.setattr(
+        reviewer,
+        "get_python_file_paths",
+        lambda owner, repo_name, ref: [],
     )
 
     monkeypatch.setattr(
@@ -959,3 +967,145 @@ def test_run_review_does_not_publish_when_pr_head_changes(
             1,
             publish=True,
         )
+
+
+def test_run_review_uses_cross_file_repository_context(monkeypatch):
+    fetched = []
+    captured = {}
+
+    repository_files = {
+        "src/app/user_service.py": (
+            "from .normalizer import normalize_email\n"
+            "\n"
+            "def register_user(email):\n"
+            "    return normalize_email(email)\n"
+        ),
+        "src/app/normalizer.py": (
+            "def normalize_email(email):\n"
+            "    if not isinstance(email, str) or not email.strip():\n"
+            "        raise ValueError('Email is required')\n"
+            "    return email.strip().lower()\n"
+        ),
+        "tests/test_user_service.py": (
+            "import pytest\n"
+            "from src.app.user_service import register_user\n"
+            "\n"
+            "def test_register_user_rejects_empty_email():\n"
+            "    with pytest.raises(ValueError):\n"
+            "        register_user('')\n"
+        ),
+    }
+
+    def fake_get_diff(owner, repo_name, pr_number):
+        return "feat/cross-file-test", "abc123", [
+            {
+                "filename": "src/app/user_service.py",
+                "status": "modified",
+                "patch": (
+                    "@@ -1,2 +1,4 @@\n"
+                    "+from .normalizer import normalize_email\n"
+                    "+\n"
+                    "+def register_user(email):\n"
+                    "+    return normalize_email(email)\n"
+                ),
+            }
+        ]
+
+    def fake_get_file(owner, repo_name, path, ref):
+        assert ref == "abc123"
+        fetched.append(path)
+
+        if path not in repository_files:
+            raise FakeNotFoundError(f"File not found: {path}")
+
+        return repository_files[path]
+
+    def fake_generate_structured(**kwargs):
+        captured["prompt"] = kwargs["user_prompt"]
+
+        return ReviewResult(
+            summary="Missing input validation in register_user.",
+            approve=False,
+            comments=[
+                make_comment(
+                    path="src/app/user_service.py",
+                    line=4,
+                    body="Validate the email before passing it to the normalizer.",
+                )
+            ],
+        )
+
+    def fake_verify_findings(
+        *,
+        provider,
+        model,
+        diff,
+        source_files,
+        candidates,
+    ):
+        captured["source_files"] = source_files
+        captured["candidates"] = candidates
+
+        return FindingVerificationResult(
+            verdicts=[
+                FindingVerdict(
+                    finding_index=0,
+                    verdict="VALID",
+                    reason="The changed service does not enforce its input contract.",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(
+        reviewer,
+        "get_pr_diff_summary",
+        fake_get_diff,
+    )
+    monkeypatch.setattr(
+        reviewer,
+        "get_file_contents",
+        fake_get_file,
+    )
+    monkeypatch.setattr(
+        reviewer,
+        "generate_structured",
+        fake_generate_structured,
+    )
+    monkeypatch.setattr(
+        reviewer,
+        "verify_findings",
+        fake_verify_findings,
+    )
+
+    result = reviewer.run_review(
+        "owner/repo",
+        1,
+        publish=False,
+    )
+
+    # The first-stage reviewer received cross-file context.
+    assert "src/app/normalizer.py" in captured["prompt"]
+    assert "Email is required" in captured["prompt"]
+    assert "tests/test_user_service.py" in captured["prompt"]
+    assert "test_register_user_rejects_empty_email" in captured["prompt"]
+
+    # The independent verifier received the same supporting files.
+    assert "src/app/normalizer.py" in captured["source_files"]
+    assert "tests/test_user_service.py" in captured["source_files"]
+
+    # The finding remains attached to the changed file and line.
+    assert len(captured["candidates"]) == 1
+    assert captured["candidates"][0].path == "src/app/user_service.py"
+    assert captured["candidates"][0].line == 4
+
+    assert len(result.comments) == 1
+    assert result.comments[0].path == "src/app/user_service.py"
+    assert result.comments[0].line == 4
+    assert result.approve is False
+
+    # All repository reads use the reviewed commit.
+    assert set(fetched) >= {
+        "src/app/user_service.py",
+        "src/app/normalizer.py",
+        "tests/test_user_service.py",
+    }

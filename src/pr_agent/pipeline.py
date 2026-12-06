@@ -11,6 +11,10 @@ from .config import Settings
 from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
 from .reviewer import run_review
+from .historical_thread_resolver import (
+    assess_historical_threads,
+    resolve_verified_threads,
+)
 
 
 def run_pr_loop(
@@ -58,8 +62,46 @@ def run_pr_loop(
             )
 
         if not review.comments:
+            if not review.approve:
+                print(
+                    "Review is not approved because findings remain "
+                    "uncertain. Stopping for human review."
+                )
+                return
+
             print("Latest review has no actionable findings. Stopping.")
-            print("Any historical unresolved threads require human review.")
+
+            historical_assessment = assess_historical_threads(
+                owner=repo_full_name.split("/")[0],
+                repo_name=repo_full_name.split("/")[1],
+                pr_number=pr_number,
+                provider=settings.reviewer_provider,
+                model=reviewer_model or settings.reviewer_model,
+            )
+
+            historical_items = historical_assessment["assessments"]
+
+            if not historical_items:
+                print("No eligible historical review threads found.")
+            else:
+                print("\nHistorical review thread assessment:")
+
+                for item in historical_items:
+                    thread = item["thread"]
+                    print(
+                        f"\n[{item['verdict']}] "
+                        f"{thread.get('path', 'unknown')}"
+                    )
+                    print(f"Finding: {thread['comments']['nodes'][0]['body']}")
+                    print(f"Reason: {item['reason']}")
+
+                resolve_verified_threads(
+                    owner=repo_full_name.split("/")[0],
+                    repo_name=repo_full_name.split("/")[1],
+                    pr_number=pr_number,
+                    assessment=historical_assessment,
+                )
+
             return
 
         # The fixer must know exactly which PR version was reviewed.

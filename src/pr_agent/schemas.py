@@ -53,6 +53,44 @@ class FindingVerificationResult(BaseModel):
             )
 
 
+class HistoricalThreadVerdict(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    thread_index: int = Field(
+        ge=0,
+        description="Zero-based index of the historical thread",
+    )
+    verdict: Literal["FIXED", "STILL_PRESENT", "UNCERTAIN"]
+    reason: str = Field(min_length=1)
+
+
+class HistoricalThreadVerificationResult(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    verdicts: list[HistoricalThreadVerdict]
+
+    @model_validator(mode="after")
+    def require_unique_indexes(self) -> "HistoricalThreadVerificationResult":
+        indexes = [item.thread_index for item in self.verdicts]
+        if len(indexes) != len(set(indexes)):
+            raise ValueError(
+                "Historical thread verification contains duplicate indexes"
+            )
+        return self
+
+    def validate_for_threads(self, thread_count: int) -> None:
+        expected = set(range(thread_count))
+        actual = {item.thread_index for item in self.verdicts}
+
+        if actual != expected:
+            raise ValueError(
+                "Historical thread verification must contain exactly one "
+                "verdict for every thread. "
+                f"Expected indexes: {sorted(expected)}; "
+                f"received indexes: {sorted(actual)}"
+            )
+
+
 class ReviewResult(BaseModel):
     summary: str = Field(min_length=1)
     approve: bool = False

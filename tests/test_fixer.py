@@ -1,4 +1,4 @@
-
+import ast
 from pathlib import Path
 from unittest.mock import Mock
 import stat
@@ -32,11 +32,68 @@ def mock_github_pr_head(monkeypatch):
 def finding():
     return LineCommentItem(
         path="src/example.py",
-        line=3,
+        line=2,
         severity="MAJOR",
         body="Validate the input before using it.",
     )
 
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        ("YES", True),
+        ("  YES  ", True),
+        ("yes", False),
+        ("Yes", False),
+        ("Y", False),
+        ("NO", False),
+        ("", False),
+    ],
+)
+def test_request_commit_approval_requires_exact_yes(
+    tmp_path,
+    monkeypatch,
+    response,
+    expected,
+):
+    monkeypatch.setattr(
+        "builtins.input",
+        lambda _prompt: response,
+    )
+
+    monkeypatch.setattr(
+        fixer,
+        "run_git",
+        lambda *args, **kwargs: "sample diff",
+    )
+
+    assert fixer._request_commit_approval(
+        tmp_path,
+        [("src/example.py", tmp_path / "src" / "example.py")],
+    ) is expected
+
+
+def test_request_commit_approval_rejects_eof(
+    tmp_path,
+    monkeypatch,
+):
+    def raise_eof(_prompt):
+        raise EOFError
+
+    monkeypatch.setattr(
+        "builtins.input",
+        raise_eof,
+    )
+
+    monkeypatch.setattr(
+        fixer,
+        "run_git",
+        lambda *args, **kwargs: "sample diff",
+    )
+
+    assert fixer._request_commit_approval(
+        tmp_path,
+        [("src/example.py", tmp_path / "src" / "example.py")],
+    ) is False
 
 def test_safe_target_accepts_allowed_repository_file(tmp_path):
     file_path = tmp_path / "src" / "example.py"
@@ -167,7 +224,8 @@ def test_find_matching_threads_matches_latest_finding(finding):
         },
     ]
 
-    matches = fixer._find_matching_threads([finding], threads)
+    matching_finding = finding.model_copy(update={"line": 3})
+    matches = fixer._find_matching_threads([matching_finding], threads)
 
     assert len(matches) == 1
     assert matches[0]["id"] == "thread-123"
@@ -999,7 +1057,7 @@ def test_write_atomically_preserves_file_permissions(tmp_path):
 
     _write_atomically(target, "print('new')")
 
-    assert target.read_text() == "print('new')\n"
+    assert target.read_text() == "print('new')"
     assert stat.S_IMODE(target.stat().st_mode) == 0o755
 
 
@@ -1478,3 +1536,472 @@ def test_fix_pass_rolls_back_when_commit_approval_is_rejected(
     assert any(event[0] == "diff" for event in git_events)
     assert ("reset",) in git_events
     assert not any(event[0] in {"add", "commit", "push"} for event in git_events)
+
+
+
+def test_change_scope_rejects_module_docstring_change(tmp_path, finding):
+    target = tmp_path / "example.py"
+
+    original = (
+        '"""Module documentation."""\n'
+        "\n"
+        "def greet(name):\n"
+        '    return f"Hello, {name}"\n'
+    )
+
+    updated = (
+        "# Module documentation.\n"
+        "\n"
+        "def greet(name):\n"
+        '    return f"Hello, {name.strip()}"\n'
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    relevant_finding = LineCommentItem(
+        path="example.py",
+        line=4,
+        severity="MAJOR",
+        body="Strip whitespace from the name.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [relevant_finding],
+    )
+
+    assert any("outside the statement" in error for error in errors)
+
+
+def test_change_scope_allows_change_to_finding_statement(tmp_path):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        '    return f"Hello, {name}"\n'
+    )
+
+    updated = (
+        "def greet(name):\n"
+        '    return f"Hello, {name.strip()}"\n'
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Strip whitespace from the name.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert errors == []
+
+
+def test_reconstruct_scoped_plan_restores_unrelated_module_docstring(
+    tmp_path,
+):
+    target = tmp_path / "hello_agent.py"
+
+    original = (
+        '"""Greeting helpers for agent responses."""\n'
+        "\n"
+        "\n"
+        "def greet(name: object) -> str:\n"
+        '    """Return a greeting for a non-empty string."""\n'
+        "    if not isinstance(name, str) or not name.strip():\n"
+        '        return "Hello, there"\n'
+        "\n"
+        '    return f"Hello, {name}"\n'
+    )
+
+    # Simulate the LLM damaging the module docstring while making
+    # the intended change to the return statement.
+    generated = (
+        '"Greeting helpers for agent responses."\n'
+        "\n"
+        "\n"
+        "def greet(name: object) -> str:\n"
+        '    """Return a greeting for a non-empty string."""\n'
+        "    if not isinstance(name, str) or not name.strip():\n"
+        '        return "Hello, there"\n'
+        "\n"
+        '    return f"Hello, {name.strip()}"\n'
+    )
+
+    finding = LineCommentItem(
+        path="hello_agent.py",
+        line=9,
+        severity="MAJOR",
+        body="Strip whitespace from the name.",
+    )
+
+    plan = FixResult(
+        commit_message="Trim greeting name",
+        reply_summary="Trim whitespace from the greeting name.",
+        file_patches=[
+            FilePatch(
+                path="hello_agent.py",
+                new_content=generated,
+            )
+        ],
+    )
+
+    result, errors = fixer._reconstruct_scoped_plan(
+        plan,
+        {target: original.encode("utf-8")},
+        {"hello_agent.py": target},
+        [finding],
+    )
+
+    assert errors == []
+
+    reconstructed = result.file_patches[0].new_content
+
+    assert reconstructed.startswith(
+        '"""Greeting helpers for agent responses."""'
+    )
+    assert 'return f"Hello, {name.strip()}"' in reconstructed
+    ast.parse(reconstructed)
+
+
+@pytest.mark.parametrize(
+    ("original", "generated", "expected"),
+    [
+        (b"old\n", "new", "new\n"),
+        (b"old", "new\n", "new"),
+        (b"old\n", "new\n", "new\n"),
+        (b"old", "new", "new"),
+        (b"", "", ""),
+    ],
+)
+def test_preserve_final_newline(original, generated, expected):
+    assert fixer._preserve_final_newline(
+        generated,
+        original,
+    ) == expected
+
+
+def test_write_atomically_preserves_missing_final_newline(tmp_path):
+    target = tmp_path / "example.py"
+    target.write_bytes(b"print('old')")
+
+    fixer._write_atomically(target, "print('new')")
+
+    assert target.read_bytes() == b"print('new')"
+
+
+def test_write_atomically_preserves_existing_final_newline(tmp_path):
+    target = tmp_path / "example.py"
+    target.write_bytes(b"print('old')\n")
+
+    fixer._write_atomically(target, "print('new')\n")
+
+    assert target.read_bytes() == b"print('new')\n"
+
+
+@pytest.mark.parametrize(
+    ("updated", "expected_error"),
+    [
+        (
+            "def greet(name):\n"
+            "    print('unrelated')\n"
+            "    return name.strip()\n",
+            "ambiguous replacement",
+        ),
+        (
+            "def greet(name):\n"
+            "    return name.strip()\n"
+            "    print('unrelated')\n",
+            "ambiguous replacement",
+        ),
+    ],
+)
+def test_change_scope_rejects_insertions_outside_finding_statement(
+    tmp_path,
+    updated,
+    expected_error,
+):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        "    return name\n"
+    )
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Normalize the name.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert any(expected_error in error for error in errors)
+
+
+def test_change_scope_rejects_ambiguous_length_changing_replacement(
+    tmp_path,
+):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        "    return name\n"
+    )
+    updated = (
+        "def greet(name):\n"
+        "    print('unrelated')\n"
+        "    return name.strip()\n"
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Normalize the name.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert any("ambiguous replacement" in error for error in errors)
+
+def test_change_scope_allows_guard_clause_before_finding(
+    tmp_path,
+):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        "    return name\n"
+    )
+
+    updated = (
+        "def greet(name):\n"
+        "    if not name:\n"
+        "        return 'Hello, there'\n"
+        "    return name\n"
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Handle an empty name before returning it.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert errors == []
+
+
+def test_change_scope_rejects_unrelated_insertion_before_unchanged_finding(
+    tmp_path,
+):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        "    return name\n"
+    )
+
+    updated = (
+        "def greet(name):\n"
+        "    print('unrelated')\n"
+        "    return name\n"
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Normalize the name.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert any(
+        "outside the statement" in error
+        for error in errors
+    )
+
+def test_change_scope_rejects_guard_with_extra_side_effect(tmp_path):
+    target = tmp_path / "example.py"
+
+    original = (
+        "def greet(name):\n"
+        "    return name\n"
+    )
+
+    updated = (
+        "def greet(name):\n"
+        "    if not name:\n"
+        "        print('unexpected side effect')\n"
+        "        return 'Hello, there'\n"
+        "    return name\n"
+    )
+
+    target.write_text(original, encoding="utf-8")
+
+    patch = FilePatch(
+        path="example.py",
+        new_content=updated,
+    )
+
+    finding = LineCommentItem(
+        path="example.py",
+        line=2,
+        severity="MAJOR",
+        body="Handle an empty name before returning it.",
+    )
+
+    errors = fixer._change_scope_errors(
+        [patch],
+        {target: original.encode("utf-8")},
+        {"example.py": target},
+        [finding],
+    )
+
+    assert any(
+        "outside the statement" in error
+        for error in errors
+    )
+
+
+def test_reconstruct_scoped_plan_rejects_non_python_changes(tmp_path):
+    target = tmp_path / "README.md"
+    original = "# Project\n"
+    generated = "# Project\n\nAdded unrelated documentation.\n"
+
+    finding = LineCommentItem(
+        path="README.md",
+        line=1,
+        severity="MAJOR",
+        body="Fix the documented behaviour.",
+    )
+
+    plan = FixResult(
+        commit_message="Update documentation",
+        reply_summary="Updated documentation.",
+        file_patches=[
+            FilePatch(
+                path="README.md",
+                new_content=generated,
+            )
+        ],
+    )
+
+    result, errors = fixer._reconstruct_scoped_plan(
+        plan,
+        {target: original.encode("utf-8")},
+        {"README.md": target},
+        [finding],
+    )
+
+    assert errors == [
+        "README.md: non-Python changes are not currently "
+        "supported by scoped validation"
+    ]
+    assert result is plan
+
+
+def test_reconstruct_scoped_plan_allows_unchanged_non_python_file(
+    tmp_path,
+):
+    target = tmp_path / "README.md"
+    original = "# Project\n"
+
+    finding = LineCommentItem(
+        path="README.md",
+        line=1,
+        severity="MAJOR",
+        body="Fix the documented behaviour.",
+    )
+
+    plan = FixResult(
+        commit_message="Update documentation",
+        reply_summary="No documentation changes.",
+        file_patches=[
+            FilePatch(
+                path="README.md",
+                new_content=original,
+            )
+        ],
+    )
+
+    result, errors = fixer._reconstruct_scoped_plan(
+        plan,
+        {target: original.encode("utf-8")},
+        {"README.md": target},
+        [finding],
+    )
+
+    assert errors == []
+    assert result.file_patches[0].new_content == original
