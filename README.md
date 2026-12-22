@@ -1,89 +1,177 @@
 # PR Agent Loop
 
-A guarded, local-first GitHub PR review/fix loop using an OpenAI-compatible LLM endpoint.
-It supports OpenRouter and Ollama.
+Reviews GitHub pull requests with an LLM, posts the findings, and can fix them with your approval. It runs from
+your machine and works with any model on OpenRouter or Ollama.
 
-## Important safety behavior
+It is an automation starter, not a substitute for human review. Try it on a disposable repository first.
 
-- Run the loop against a local clone already checked out to the pull request branch.
-- PRs from forks are review-only.
-- A PR is only approved when all of it was reviewed. Files GitHub returns without a diff, unreadable files and unusable findings are listed in the summary and block approval.
-- The result is shown on the PR as a `pr-agent/review` status. It never counts as a formal GitHub approval.
-- Closed, merged and draft PRs are skipped.
-- Lockfiles and generated files are not reviewed. They are listed in the summary, and a PR containing nothing else is not approved.
-- Verified findings that do not fall on an added line go in the review summary instead of an inline comment. Lines that already have an open comment from this account are not commented on again.
-- The fixer refuses uncommitted changes to tracked files, detached HEADs, and `main`/`master` by default.
-- It can only change files with findings. In Python files, edits must stay within the statement containing the finding. In other files, they must stay within 20 lines of it.
-- You approve the exact diff before the test command runs. Environment variables that look like credentials are removed from the test process, but the PR's code still runs on your machine, so use a sandbox for PRs you do not trust.
-- It commits and pushes only after the tests pass, then replies to the matching review threads.
-- Old threads are resolved only when the current code shows they are fixed and you approve it.
+## How it works
 
-This is an automation starter, not a substitute for human code review. Test it on a disposable repository/branch first.
+**Review**
+
+1. Reads the PR's title, description and diff, plus related Python files: imports, callers and tests.
+2. Asks the LLM for findings, splitting large PRs into parts.
+3. Asks the LLM again to verify each finding against the code. Findings judged invalid are dropped.
+4. Posts inline comments marked `CRITICAL`, `MAJOR` or `NIT`, a summary, and a `pr-agent/review` pass/fail status.
+
+**Fix** (loop only)
+
+1. Asks the fixer model to correct the findings, and checks that its edits stay close to them.
+2. Shows you the exact diff. Nothing is run or committed unless you type `YES`.
+3. Runs your test command. If it fails, the changes are rolled back.
+4. Commits, pushes to the PR branch, and replies to the matching review threads.
+5. Reviews the PR again, until it passes, nothing more can be fixed, or it reaches the maximum number of rounds.
+
+When a review passes, the loop also checks its own older unresolved threads and offers to resolve those that the
+current code shows are fixed.
 
 ## Setup
 
+You need Python 3.11 or later and Git.
+
 ```bash
-git clone <your-repository>
-cd <your-repository>
+git clone <this-repository>
+cd pr-agent-loop
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install --upgrade pip
 python -m pip install -e ".[dev]"
 cp .env.example .env
 ```
 
-Edit `.env` and set:
-- `GITHUB_TOKEN`: token with repository contents, pull-request and commit-status read/write permissions.
-- `TEST_REPO_PATH`: absolute path to a local clone checked out to the PR branch.
-- `TEST_REPO_FULL_NAME`: `owner/repository`.
-- `TEST_PR_NUMBER`: PR number.
-- `FIXER_TEST_COMMAND`: your project's test command as a JSON array. The loop will not start without it.
-- OpenRouter key/model and/or a running Ollama server/model.
+Then edit `.env`:
 
-For Ollama, for example:
+| Setting | Value |
+|---|---|
+| `GITHUB_TOKEN` | Token with read/write access to contents, pull requests and commit statuses |
+| `REVIEWER_PROVIDER`, `REVIEWER_MODEL` | `openrouter` or `ollama`, and a model name |
+| `FIXER_PROVIDER`, `FIXER_MODEL` | The same, for fixes |
+| `OPENROUTER_API_KEY` | Needed if either provider is `openrouter` |
+| `FIXER_TEST_COMMAND` | Test command of the repository being reviewed, as a JSON array. Needed for the loop |
 
-```bash
-ollama serve
-ollama pull qwen2.5-coder:7b
-```
+Ollama models must be installed first, for example with `ollama pull qwen2.5-coder:7b`.
 
-## Run one review
+## Usage
 
-```bash
-python -m pr_agent.reviewer --repo owner/repository --pr 123 --path /absolute/path/to/clone
-```
+Run these from this repository with the virtual environment active.
 
-`--path` is optional. If the clone contains the PR's latest commit, files are read from it instead of through
-hundreds of GitHub API calls. The review is posted to the PR.
-
-## Run one review and fix pass
+### Review only
 
 ```bash
-python -m pr_agent.pipeline --repo owner/repository --path /absolute/path/to/clone --pr 123 --max-rounds 1
+python -m pr_agent.reviewer --repo owner/repository --pr 123 --path /path/to/clone
 ```
 
-## Run the loop
+This posts the review to the PR and never changes code. `--path` is optional: if that clone contains the PR's latest
+commit, files are read from it instead of through what can be hundreds of GitHub API calls.
+
+### Review and fix
+
+Check out the PR branch in a local clone, with its latest commit and no uncommitted changes to tracked files. Then:
 
 ```bash
-python -m pr_agent.pipeline --repo owner/repository --path /absolute/path/to/clone --pr 123 --max-rounds 3
+python -m pr_agent.pipeline --repo owner/repository --pr 123 --path /path/to/clone --max-rounds 1
 ```
+
+| Option | Default |
+|---|---|
+| `--repo`, `--pr`, `--path` | `TEST_REPO_FULL_NAME`, `TEST_PR_NUMBER`, `TEST_REPO_PATH` |
+| `--max-rounds` | `MAX_ROUNDS`, or 3 |
+| `--reviewer-model`, `--fixer-model` | `REVIEWER_MODEL`, `FIXER_MODEL` |
+
+All tests must pass for a fix to be committed, so tests that already fail will block it unless the fix repairs them.
+
+### Dry run
+
+`review_pr.py` prints a review without posting anything. Edit the repository and PR number in the file, then run
+`python review_pr.py`. The code is still sent to the LLM.
+
+## What passes
+
+A PR passes only if all of it was reviewed and no findings remain, including `NIT`s. These also stop it passing, and
+are explained in the summary:
+
+- Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python
+  files are fine.
+- Changed files that could not be read as text.
+- Findings that could not be verified, were malformed, or pointed outside the diff.
+- Parts of a PR beyond the size limit.
+
+While a source file has a finding, findings in test files are only listed in the summary, because a test may be failing
+just because of that bug. They are not commented on or fixed until the source is.
+
+Verified findings that are not on an added line, such as a removed check, go in the summary. A line that already has
+an open comment from the same account is not commented on again.
+
+The status is not a formal GitHub approval.
+
+## What it supports
+
+| Pull request | Review | Fix |
+|---|---|---|
+| Python | With related files | Within the function that has the finding |
+| Other languages and text files | Diff, and the full file when verifying | Within 20 lines of the finding |
+| From a fork | Yes | No |
+| Draft | Only with `REVIEW_DRAFTS=true` | Same |
+| Closed or merged | Dry run only | No |
+| Images and other binary files | Listed for human review | No |
+| Lockfiles and generated files | Ignored and listed | No |
+
+A PR that contains only ignored files does not pass.
 
 ## Configuration
 
-See `.env.example`. `REVIEWER_PROVIDER` and `FIXER_PROVIDER` can each be `openrouter` or `ollama`.
-`REVIEW_DRAFTS=true` also reviews draft PRs. `REVIEW_IGNORE` is a comma-separated list of file patterns that
-replaces the built-in ignore list, for example `*.lock,vendor/*`. Set it to an empty value to review everything.
+These are optional. `.env.example` lists every setting.
 
-To give the reviewer your team's conventions, add a `.pr-agent.md` file to the root of the repository being
-reviewed. It is read from the PR's base branch, so changes to it apply once they are merged.
+| Setting | Default | Purpose |
+|---|---|---|
+| `MAX_ROUNDS` | 3 | Review and fix rounds |
+| `MAX_THREADS_PER_PASS` | 5 | Findings fixed per round. The rest wait for the next round |
+| `REVIEW_DRAFTS` | `false` | Review draft PRs |
+| `REVIEW_IGNORE` | Lockfiles and generated files | Comma-separated patterns, such as `*.lock,vendor/*`. Replaces the default list; an empty value reviews everything |
+| `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |
+| `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
 
-Large PRs are reviewed in parts of `REVIEW_BATCH_CHARS` characters, up to `REVIEW_MAX_BATCHES` parts. Lower the
-first for local models with a small context window. Anything beyond the limit is reported as not reviewed.
+### Project rules
 
-## Known limitations
+To have your team's conventions enforced, add a `.pr-agent.md` file to the root of the repository being reviewed:
 
-- Binary files and files too large for GitHub to return as a diff need a human review.
-- Related files are only found for Python. Other languages are reviewed from the diff.
-- The fixer asks for complete files, not patch hunks, and cannot add imports or helpers outside the statement it is fixing.
-- The pipeline is sequential. Do not run multiple fixer instances against the same working tree.
-- Add project-specific tests and policy checks before enabling unattended operation.
+```markdown
+- Public functions need type annotations.
+- Never log email addresses.
+```
+
+It is read from the PR's base branch, so a PR cannot change the rules it is reviewed against.
+
+## Safety
+
+- **Your code is sent to the LLM provider you configure.** Diffs are not scanned for secrets first.
+- **The PR's code runs on your machine** when you approve a fix and its tests run. Environment variables that look
+  like credentials are removed from the test process, but files such as `.env` remain readable. Use a sandbox for PRs
+  you do not trust.
+- The fixer refuses to run on `main` or `master`, or if the PR has changed since it was reviewed.
+- If a push fails, the fix stays as a local commit.
+
+## Limitations
+
+- Runs are started by hand. There is no GitHub Action or webhook.
+- Every review covers the whole PR, not only what changed since the last one.
+- The fixer cannot add imports, or change anything outside the function it is fixing.
+- Only github.com is supported, not GitHub Enterprise Server.
+- Do not run two loops on the same clone at once.
+
+## Development
+
+```bash
+python -m pytest
+```
+
+The tests replace GitHub and the LLM with fakes, so they need no keys or network.
+
+| Module in `src/pr_agent` | Role |
+|---|---|
+| `pipeline.py` | The review and fix loop |
+| `reviewer.py`, `verifier.py` | Finding and verifying issues |
+| `fixer.py` | Generating, checking, committing and pushing fixes |
+| `historical_thread_resolver.py` | Resolving older review threads |
+| `repository_context.py` | Finding related Python files |
+| `finding_tracker.py` | Tracking findings between rounds |
+| `gh_client.py`, `git_ops.py`, `llm_client.py` | GitHub, Git and LLM access |
