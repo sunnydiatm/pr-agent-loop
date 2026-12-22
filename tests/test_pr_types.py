@@ -1058,3 +1058,17 @@ def test_wrong_test_is_reported_when_the_source_is_fine(review):
 
     assert [c.path for c in result.comments] == ["tests/name.js"]
     assert result.approve is False
+
+
+def test_loop_only_promises_a_next_round_when_there_is_one(loop, capsys):
+    many = [LineCommentItem(**finding(body=f"bug {i}")) for i in range(6)]
+
+    loop([many])
+    output = capsys.readouterr().out
+    assert "next round" not in output
+    assert "1 deferred to a later run" in output
+
+    loop([many, many[5:]])
+    output = capsys.readouterr().out
+    assert output.count("A new review will run next round.") == 1
+    assert "1 deferred to the next round" in output

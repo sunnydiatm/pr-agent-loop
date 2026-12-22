@@ -169,9 +169,10 @@ def run_pr_loop(
         # eligible for the next round.
         limit = settings.max_threads_per_pass
         if len(findings_to_fix) > limit:
+            later = "the next round" if round_number < max_rounds else "a later run"
             print(
                 f"Fixing the first {limit}; "
-                f"{len(findings_to_fix) - limit} deferred to the next round."
+                f"{len(findings_to_fix) - limit} deferred to {later}."
             )
             findings_to_fix = findings_to_fix[:limit]
 
@@ -205,10 +206,9 @@ def run_pr_loop(
             print("Fixer made no changes. Stopping to avoid an unproductive loop.")
             return
 
-        print(
-            f"Fixer updated {changed_files} file(s). "
-            "A new review will run next round."
-        )
+        print(f"Fixer updated {changed_files} file(s).")
+        if round_number < max_rounds:
+            print("A new review will run next round.")
 
     print("Reached max rounds; human review is required.")
 
