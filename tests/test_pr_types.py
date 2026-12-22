@@ -16,6 +16,7 @@ from src.pr_agent import (
     pipeline,
     reviewer,
 )
+from src.pr_agent.repository_context import is_test_path
 from src.pr_agent.schemas import (
     FindingVerificationResult,
     FixResult,
@@ -79,7 +80,13 @@ def review(monkeypatch):
             run.verified_against.append(kwargs["diff"])
             return FindingVerificationResult(
                 verdicts=[
-                    {"finding_index": i, "verdict": verdict, "reason": "r"}
+                    {
+                        "finding_index": i,
+                        "verdict": (
+                            verdict if isinstance(verdict, str) else verdict[i]
+                        ),
+                        "reason": "r",
+                    }
                     for i in range(len(kwargs["candidates"]))
                 ]
             )
@@ -996,3 +1003,58 @@ def test_scope_is_the_method_not_the_whole_class(fix):
     wrong = original.replace("return 2", "return 3")
 
     assert fix(original, wrong, wrong, wrong, line=3) == 0
+
+
+# Findings in test files
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/helpers.py", True),
+        ("src/test_name.py", True),
+        ("pkg/name_test.go", True),
+        ("web/app.test.ts", True),
+        ("spec/user_spec.rb", True),
+        ("conftest.py", True),
+        ("src/name.py", False),
+        ("src/latest.py", False),
+        ("src/testing_tools.py", False),
+        ("src/contest.py", False),
+    ],
+)
+def test_test_files_are_recognised(path, expected):
+    assert is_test_path(path) is expected
+
+
+MIXED = [changed("src/name.js"), changed("tests/name.js")]
+
+
+def test_test_findings_only_go_in_the_summary_beside_a_source_bug(review):
+    result = review(
+        MIXED,
+        [[finding("tests/name.js", body="test fails"), finding("src/name.js")]],
+        publish=True,
+    )
+
+    assert [c.path for c in result.comments] == ["src/name.js"]
+    body, inline = review.posted[0][3:5]
+    assert [item["path"] for item in inline] == ["src/name.js"]
+    assert "`tests/name.js:1`: test fails" in body
+    assert result.approve is False
+
+
+def test_source_bug_without_an_added_line_still_protects_tests(review):
+    result = review(
+        MIXED, [[finding("src/name.js", 9), finding("tests/name.js")]]
+    )
+
+    assert result.comments == []
+    assert result.approve is False
+
+
+def test_wrong_test_is_reported_when_the_source_is_fine(review):
+    result = review(MIXED, [[finding("tests/name.js")]])
+
+    assert [c.path for c in result.comments] == ["tests/name.js"]
+    assert result.approve is False
