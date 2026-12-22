@@ -1,0 +1,1 @@
+See REVIEWER_SYSTEM in src/pr_agent/reviewer.py. Kept inline so the prompt is versioned with the code.
