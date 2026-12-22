@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
-Provider = Literal["openrouter", "ollama"]
+Provider = Literal["openrouter", "groq", "ollama"]
 
 
 def _positive_int(name: str, default: int) -> int:
@@ -48,6 +48,8 @@ class Settings:
     github_token: str
     openrouter_api_key: str
     openrouter_base_url: str
+    groq_api_key: str
+    groq_base_url: str
     ollama_base_url: str
     ollama_api_key: str
     reviewer_provider: Provider
@@ -62,13 +64,18 @@ class Settings:
     def from_env(cls) -> "Settings":
         reviewer_provider = os.getenv("REVIEWER_PROVIDER", "openrouter").lower()
         fixer_provider = os.getenv("FIXER_PROVIDER", "ollama").lower()
-        valid = {"openrouter", "ollama"}
+        valid = {"openrouter", "groq", "ollama"}
         if reviewer_provider not in valid or fixer_provider not in valid:
-            raise ValueError("REVIEWER_PROVIDER and FIXER_PROVIDER must be openrouter or ollama")
+            raise ValueError(
+                "REVIEWER_PROVIDER and FIXER_PROVIDER must be openrouter, "
+                "groq or ollama"
+            )
         return cls(
             github_token=os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN", ""),
             openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),
             openrouter_base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            groq_api_key=os.getenv("GROQ_API_KEY", ""),
+            groq_base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/v1"),
             ollama_api_key=os.getenv("OLLAMA_API_KEY", "ollama"),
             reviewer_provider=reviewer_provider,  # type: ignore[arg-type]
@@ -87,3 +94,7 @@ class Settings:
             raise ValueError("Set OPENROUTER_API_KEY for the reviewer provider")
         if self.fixer_provider == "openrouter" and not self.openrouter_api_key:
             raise ValueError("Set OPENROUTER_API_KEY for the fixer provider")
+        if self.reviewer_provider == "groq" and not self.groq_api_key:
+            raise ValueError("Set GROQ_API_KEY for the reviewer provider")
+        if self.fixer_provider == "groq" and not self.groq_api_key:
+            raise ValueError("Set GROQ_API_KEY for the fixer provider")

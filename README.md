@@ -1,7 +1,7 @@
 # PR Agent Loop
 
 Reviews GitHub pull requests with an LLM, posts the findings, and can fix them with your approval. It runs from
-your machine and works with any model on OpenRouter or Ollama.
+your machine and works with any model on OpenRouter, Groq or Ollama.
 
 It is an automation starter, not a substitute for human review. Small local models miss bugs and mislabel their
 severity, so treat a pass as a helpful signal, not proof. Try it on a disposable repository first.
@@ -44,12 +44,16 @@ Then edit `.env`:
 | Setting | Value |
 |---|---|
 | `GITHUB_TOKEN` | Token with read/write access to contents, pull requests and commit statuses |
-| `REVIEWER_PROVIDER`, `REVIEWER_MODEL` | `openrouter` or `ollama`, and a model name |
+| `REVIEWER_PROVIDER`, `REVIEWER_MODEL` | `openrouter`, `groq` or `ollama`, and that provider's name for the model |
 | `FIXER_PROVIDER`, `FIXER_MODEL` | The same, for fixes |
 | `OPENROUTER_API_KEY` | Needed if either provider is `openrouter` |
+| `GROQ_API_KEY` | Needed if either provider is `groq` |
 | `FIXER_TEST_COMMAND` | Test command of the repository being reviewed, as a JSON array. Needed for the loop |
 
 Ollama models must be installed first, for example with `ollama pull qwen2.5-coder:7b`.
+
+Groq's free plan limits tokens per minute, so a large PR may be too big for it. Lowering `REVIEW_BATCH_CHARS` makes each
+request smaller.
 
 ## Usage
 

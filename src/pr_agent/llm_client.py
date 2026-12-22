@@ -17,6 +17,8 @@ from .config import Provider
 
 T = TypeVar("T", bound=BaseModel)
 
+PROVIDER_NAMES = {"openrouter": "OpenRouter", "groq": "Groq", "ollama": "Ollama"}
+
 
 class LLMServiceError(Exception):
     """The LLM provider could not answer, explained for the user.
@@ -28,7 +30,7 @@ class LLMServiceError(Exception):
 
 def _explain_api_error(exc: APIError, provider: Provider, model: str) -> str:
     """Say what went wrong with a provider and what to do about it."""
-    name = "OpenRouter" if provider == "openrouter" else "Ollama"
+    name = PROVIDER_NAMES[provider]
     status = getattr(exc, "status_code", None)
 
     if isinstance(exc, APITimeoutError):
@@ -43,8 +45,8 @@ def _explain_api_error(exc: APIError, provider: Provider, model: str) -> str:
                 "`ollama serve`, and check OLLAMA_BASE_URL."
             )
         return (
-            "Could not connect to OpenRouter. Check your internet connection "
-            "and OPENROUTER_BASE_URL."
+            f"Could not connect to {name}. Check your internet connection "
+            f"and {provider.upper()}_BASE_URL."
         )
     if status == 401:
         return f"{name} rejected the API key. Check {provider.upper()}_API_KEY."
@@ -60,8 +62,14 @@ def _explain_api_error(exc: APIError, provider: Provider, model: str) -> str:
                 f"`ollama pull {model}`, or choose one from `ollama list`."
             )
         return (
-            f"OpenRouter could not find the model {model}. Check the name, or "
+            f"{name} could not find the model {model}. Check the name, or "
             f"choose another model. Details: {exc.message}"
+        )
+    if status == 413:
+        return (
+            f"The request was too large for {name} with {model}. Lower "
+            "REVIEW_BATCH_CHARS, or choose a model with a higher limit. "
+            f"Details: {exc.message}"
         )
     if status == 429:
         return (
@@ -80,6 +88,16 @@ def _client_for(provider: Provider) -> OpenAI:
         return OpenAI(
             api_key=key,
             base_url=os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            timeout=120,
+            max_retries=2,
+        )
+    if provider == "groq":
+        key = os.getenv("GROQ_API_KEY")
+        if not key:
+            raise ValueError("GROQ_API_KEY is required for Groq")
+        return OpenAI(
+            api_key=key,
+            base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
             timeout=120,
             max_retries=2,
         )
@@ -119,6 +137,9 @@ def generate_structured(
             ],
         )
     except APIError as exc:
+        # Groq checks the reply itself and reports invalid JSON as an error.
+        if exc.code == "json_validate_failed":
+            raise RuntimeError(f"LLM returned invalid JSON: {exc.message}") from exc
         raise LLMServiceError(_explain_api_error(exc, provider, model)) from exc
     content = response.choices[0].message.content
     if not content:
