@@ -955,3 +955,44 @@ def test_rules_come_from_the_base_commit_in_the_clone(tmp_path):
     git(tmp_path, "commit", "-am", "PR")
 
     assert reviewer._load_rules("o", "r", base, tmp_path) == "base rules"
+
+
+# Findings commented a line or two away from the bug
+
+NEAR_MISS = (
+    "def clean(name):\n"
+    "    if not isinstance(name, str):\n"
+    "        return ''\n"
+    "    return name\n"
+    "\n"
+    "def other(name):\n"
+    "    return name\n"
+)
+
+
+def test_fix_may_change_another_line_of_the_same_function(fix):
+    fixed = NEAR_MISS.replace("return name\n", "return name.strip()\n", 1)
+
+    assert fix(NEAR_MISS, fixed, line=2) == 1
+    assert (fix.repo / "a.py").read_text() == fixed
+
+
+def test_fix_may_not_change_another_function(fix):
+    both = NEAR_MISS.replace("return name\n", "return name.strip()\n")
+
+    assert fix(NEAR_MISS, both, both, both, line=2) == 0
+    assert (fix.repo / "a.py").read_text() == NEAR_MISS
+
+
+def test_scope_is_the_method_not_the_whole_class(fix):
+    original = (
+        "class A:\n"
+        "    def one(self):\n"
+        "        return 1\n"
+        "\n"
+        "    def two(self):\n"
+        "        return 2\n"
+    )
+    wrong = original.replace("return 2", "return 3")
+
+    assert fix(original, wrong, wrong, wrong, line=3) == 0
