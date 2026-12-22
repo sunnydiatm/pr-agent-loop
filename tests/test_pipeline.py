@@ -51,6 +51,8 @@ def mock_settings(monkeypatch):
         raising=False,
     )
 
+    monkeypatch.setattr(pipeline, "is_fork_pr", lambda *args: False)
+
     return settings
 
 
@@ -316,18 +318,21 @@ def test_pipeline_re_reviews_after_each_successful_fix_until_clean(
             42,
             "review-model",
             provider="openrouter",
+            repo_path=Path("/tmp/fake-repo"),
         ),
         call(
             "owner/repo",
             42,
             "review-model",
             provider="openrouter",
+            repo_path=Path("/tmp/fake-repo"),
         ),
         call(
             "owner/repo",
             42,
             "review-model",
             provider="openrouter",
+            repo_path=Path("/tmp/fake-repo"),
         ),
     ]
 

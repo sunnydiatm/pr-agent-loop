@@ -55,6 +55,9 @@ def test_ensure_clean_worktree_accepts_clean_repository(git_repo):
 
 def test_ensure_clean_worktree_rejects_modified_files(git_repo):
     file_path = git_repo / "example.txt"
+    file_path.write_text("original", encoding="utf-8")
+    run_git(["add", "."], git_repo)
+    run_git(["commit", "-m", "initial"], git_repo)
     file_path.write_text("changed", encoding="utf-8")
 
     with pytest.raises(

@@ -4,9 +4,16 @@ import os
 from typing import Any
 
 import requests
-from github import Github
+from github import Github, GithubException
 
 GRAPHQL_URL = "https://api.github.com/graphql"
+
+# Git's well-known object ID for a zero-byte file.
+EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+
+
+class RepositoryTreeTruncatedError(RuntimeError):
+    """GitHub could not return the repository's complete file list."""
 
 
 def _token() -> str:
@@ -22,7 +29,13 @@ def _github() -> Github:
 
 def get_authenticated_user_login() -> str:
     """Return the login of the GitHub account used by this agent."""
-    login = _github().get_user().login
+    try:
+        login = _github().get_user().login
+    except GithubException as exc:
+        # GitHub App and Actions tokens may not call the /user endpoint.
+        if exc.status != 403:
+            raise
+        login = _graphql("query { viewer { login } }", {})["viewer"]["login"]
     if not login:
         raise RuntimeError("Unable to determine authenticated GitHub user")
     return login
@@ -46,7 +59,7 @@ def get_pr_diff_summary(
     owner: str,
     repo_name: str,
     pr_number: int,
-) -> tuple[str, str, list[dict[str, str]]]:
+) -> tuple[str, str, list[dict[str, Any]]]:
     """Return PR head branch, head SHA, and files from a consistent PR state."""
 
     repository = _github().get_repo(f"{owner}/{repo_name}")
@@ -56,14 +69,21 @@ def get_pr_diff_summary(
     head_sha = pr.head.sha
     base_sha = pr.base.sha
 
-    files = [
-        {
+    files = []
+    for item in pr.get_files():
+        entry = {
             "filename": item.filename,
             "status": item.status,
             "patch": item.patch or "",
         }
-        for item in pr.get_files()
-    ]
+        # An empty file has no patch because there is nothing to review,
+        # unlike a binary or oversized file whose patch GitHub omits.
+        if item.status in {"added", "removed"} and item.sha == EMPTY_BLOB_SHA:
+            entry["empty"] = True
+        if item.status == "renamed":
+            entry["previous_filename"] = item.previous_filename
+            entry["pure_rename"] = not item.patch and item.changes == 0
+        files.append(entry)
 
     # Confirm the PR did not change while its file list was being retrieved.
     latest_pr = repository.get_pull(pr_number)
@@ -113,7 +133,7 @@ def get_python_file_paths(
     tree = repository.get_git_tree(ref, recursive=True)
 
     if tree.truncated:
-        raise RuntimeError(
+        raise RepositoryTreeTruncatedError(
             "GitHub returned a truncated repository tree. "
             "Cannot safely complete reverse-dependency discovery."
         )
@@ -139,6 +159,19 @@ def get_pr_head(
     ).get_pull(pr_number)
 
     return pr.head.ref, pr.head.sha
+
+
+def is_fork_pr(owner: str, repo_name: str, pr_number: int) -> bool:
+    """Return whether the PR's head branch lives outside the base repository."""
+
+    pr = _github().get_repo(f"{owner}/{repo_name}").get_pull(pr_number)
+
+    # GitHub returns no head repository once a fork has been deleted.
+    if pr.head.repo is None:
+        return True
+
+    return pr.head.repo.full_name != pr.base.repo.full_name
+
 
 def post_review_comments(
     owner: str,

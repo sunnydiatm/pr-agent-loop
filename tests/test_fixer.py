@@ -22,6 +22,7 @@ def mock_github_pr_head(monkeypatch):
         "get_pr_head",
         Mock(return_value=(REVIEWED_BRANCH, REVIEWED_SHA)),
     )
+    monkeypatch.setattr(fixer, "is_fork_pr", Mock(return_value=False))
     # Never execute a real test suite from unit tests.
     monkeypatch.setattr(fixer, "_run_fixer_tests", Mock())
     # Existing positive-path tests explicitly simulate an approved change.
@@ -555,12 +556,13 @@ def test_fix_pass_replies_only_to_matching_latest_review_thread(
         "(pushed in commit `abc123`). Please re-check.",
     )
 
-    # The fix must be pushed before GitHub threads are fetched.
+    # Threads are matched while they are still current, before the push makes
+    # them outdated. Replies wait until the fix has been pushed.
     push_index = events.index(("push", "origin", REVIEWED_BRANCH))
     fetch_index = events.index(("fetch_threads",))
     reply_index = events.index(("reply_thread", "thread-123"))
 
-    assert push_index < fetch_index < reply_index
+    assert fetch_index < push_index < reply_index
 
 
 
@@ -659,13 +661,15 @@ def test_generate_valid_plan_rejects_unexpected_file(
         Mock(return_value=plan),
     )
 
-    with pytest.raises(ValueError, match="unexpected path"):
-        fixer._generate_valid_plan(
-            provider="ollama",
-            model="test-model",
-            prompt="Fix the issue.",
-            targets={"example.py": tmp_path / "example.py"},
-        )
+    result = fixer._generate_valid_plan(
+        provider="ollama",
+        model="test-model",
+        prompt="Fix the issue.",
+        targets={"example.py": tmp_path / "example.py"},
+    )
+
+    assert result is None
+    assert fixer.generate_structured.call_count == 3
 
 
 def test_fix_pass_restores_original_file_when_write_fails(
@@ -1376,6 +1380,7 @@ def test_run_fixer_tests_executes_configured_command(tmp_path, monkeypatch):
     run_mock.assert_called_once_with(
         command,
         cwd=tmp_path,
+        env=fixer._test_environment(),
         capture_output=True,
         text=True,
         timeout=300,
@@ -1720,94 +1725,29 @@ def test_write_atomically_preserves_existing_final_newline(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("updated", "expected_error"),
+    "updated",
     [
-        (
-            "def greet(name):\n"
-            "    print('unrelated')\n"
-            "    return name.strip()\n",
-            "ambiguous replacement",
-        ),
-        (
-            "def greet(name):\n"
-            "    return name.strip()\n"
-            "    print('unrelated')\n",
-            "ambiguous replacement",
-        ),
+        "def greet(name):\n    name = name.strip()\n    return name or 'x'\n",
+        "def greet(name):\n    return (\n        name.strip()\n    )\n",
     ],
 )
-def test_change_scope_rejects_insertions_outside_finding_statement(
-    tmp_path,
-    updated,
-    expected_error,
-):
+def test_change_scope_allows_finding_statement_to_grow(tmp_path, updated):
     target = tmp_path / "example.py"
-
-    original = (
-        "def greet(name):\n"
-        "    return name\n"
-    )
-    target.write_text(original, encoding="utf-8")
-
-    patch = FilePatch(
-        path="example.py",
-        new_content=updated,
-    )
-
-    finding = LineCommentItem(
-        path="example.py",
-        line=2,
-        severity="MAJOR",
-        body="Normalize the name.",
-    )
+    original = "def greet(name):\n    return name\n"
 
     errors = fixer._change_scope_errors(
-        [patch],
+        [FilePatch(path="example.py", new_content=updated)],
         {target: original.encode("utf-8")},
         {"example.py": target},
-        [finding],
+        [
+            LineCommentItem(
+                path="example.py", line=2, severity="MAJOR", body="Normalize."
+            )
+        ],
     )
 
-    assert any(expected_error in error for error in errors)
+    assert errors == []
 
-
-def test_change_scope_rejects_ambiguous_length_changing_replacement(
-    tmp_path,
-):
-    target = tmp_path / "example.py"
-
-    original = (
-        "def greet(name):\n"
-        "    return name\n"
-    )
-    updated = (
-        "def greet(name):\n"
-        "    print('unrelated')\n"
-        "    return name.strip()\n"
-    )
-
-    target.write_text(original, encoding="utf-8")
-
-    patch = FilePatch(
-        path="example.py",
-        new_content=updated,
-    )
-
-    finding = LineCommentItem(
-        path="example.py",
-        line=2,
-        severity="MAJOR",
-        body="Normalize the name.",
-    )
-
-    errors = fixer._change_scope_errors(
-        [patch],
-        {target: original.encode("utf-8")},
-        {"example.py": target},
-        [finding],
-    )
-
-    assert any("ambiguous replacement" in error for error in errors)
 
 def test_change_scope_allows_guard_clause_before_finding(
     tmp_path,
@@ -1935,10 +1875,10 @@ def test_change_scope_rejects_guard_with_extra_side_effect(tmp_path):
     )
 
 
-def test_reconstruct_scoped_plan_rejects_non_python_changes(tmp_path):
+def test_reconstruct_scoped_plan_rejects_distant_non_python_changes(tmp_path):
     target = tmp_path / "README.md"
-    original = "# Project\n"
-    generated = "# Project\n\nAdded unrelated documentation.\n"
+    original = "# Project\n" + "text\n" * 50
+    generated = original + "Added unrelated documentation.\n"
 
     finding = LineCommentItem(
         path="README.md",
@@ -1966,8 +1906,8 @@ def test_reconstruct_scoped_plan_rejects_non_python_changes(tmp_path):
     )
 
     assert errors == [
-        "README.md: non-Python changes are not currently "
-        "supported by scoped validation"
+        "README.md: change at original line 52 is more than "
+        "20 lines from any finding"
     ]
     assert result is plan
 

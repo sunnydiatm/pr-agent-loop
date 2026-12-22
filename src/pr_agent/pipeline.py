@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from .config import Settings
 from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
+from .gh_client import is_fork_pr
 from .reviewer import run_review
 from .historical_thread_resolver import (
     assess_historical_threads,
@@ -31,6 +32,13 @@ def run_pr_loop(
     settings = Settings.from_env()
     settings.validate_for_runtime()
 
+    # Check this before publishing anything to GitHub.
+    if not settings.fixer_test_command:
+        raise ValueError(
+            "FIXER_TEST_COMMAND must be configured before running the loop, "
+            'for example ["python", "-m", "pytest", "-q"]'
+        )
+
     tracker = FindingTracker()
 
     for round_number in range(1, max_rounds + 1):
@@ -41,6 +49,7 @@ def run_pr_loop(
             pr_number,
             reviewer_model,
             provider=settings.reviewer_provider,
+            repo_path=repo_path,
         )
 
         print(f"Review summary: {review.summary}")
@@ -64,8 +73,8 @@ def run_pr_loop(
         if not review.comments:
             if not review.approve:
                 print(
-                    "Review is not approved because findings remain "
-                    "uncertain. Stopping for human review."
+                    "Review is not approved: see the summary above for "
+                    "what was not verified. Stopping for human review."
                 )
                 return
 
@@ -111,6 +120,12 @@ def run_pr_loop(
                 "Refusing to run fixer without reviewed PR metadata."
             )
 
+        if is_fork_pr(*repo_full_name.split("/", 1), pr_number):
+            print(
+                "This PR comes from a fork, so it is review-only. "
+                "No fixes were attempted."
+            )
+            return
 
         findings_to_fix = []
         findings_for_human = []
@@ -141,6 +156,17 @@ def run_pr_loop(
             return
 
         print(f"New findings eligible for fixing: {len(findings_to_fix)}")
+
+        # Mark only what the fixer will receive as attempted. The rest stay
+        # eligible for the next round.
+        limit = settings.max_threads_per_pass
+        if len(findings_to_fix) > limit:
+            print(
+                f"Fixing the first {limit}; "
+                f"{len(findings_to_fix) - limit} deferred to the next round."
+            )
+            findings_to_fix = findings_to_fix[:limit]
+
         print(f"Reviewed branch: {review.head_branch}")
         print(f"Reviewed commit: {review.head_sha}")
 

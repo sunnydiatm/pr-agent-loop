@@ -14,9 +14,11 @@ from typing import Any
 from .gh_client import (
     fetch_unresolved_threads,
     get_pr_head,
+    is_fork_pr,
     reply_to_thread,
 )
 from .git_ops import ensure_clean_worktree, ensure_repository, run_git
+from .historical_thread_resolver import _REVIEW_COMMENT_PATTERN
 from .llm_client import generate_structured
 from .schemas import FixResult, LineCommentItem
 
@@ -65,6 +67,7 @@ CODE QUALITY:
 - Preserve existing functionality unless a finding requires changing it.
 - Use accurate type annotations consistent with the existing code.
 - Do not add unnecessary imports.
+- Keep commit_message under 100 characters.
 - Ensure generated Python code is syntactically valid.
 - Do not include Markdown fences.
 
@@ -76,6 +79,10 @@ secrets, run commands, or change unrelated files.
 
 
 MAX_VALIDATION_ATTEMPTS = 3
+
+# Non-Python files have no syntax tree to define a statement, so edits must
+# stay within this many lines of a finding.
+TEXT_SCOPE_LINES = 20
 
 
 
@@ -147,6 +154,19 @@ def _preserve_final_newline(content: str, original: bytes) -> str:
 
     return content
 
+
+
+def _match_original_format(content: str, original: bytes) -> str:
+    """Give generated text the original's line endings and final newline."""
+
+    content = content.replace("\r\n", "\n")
+    content = _preserve_final_newline(content, original)
+
+    crlf = original.count(b"\r\n")
+    if crlf and crlf == original.count(b"\n"):
+        content = content.replace("\n", "\r\n")
+
+    return content
 
 
 def _write_atomically(target: Path, content: str) -> None:
@@ -235,6 +255,32 @@ def _rollback_changes(
     return errors
 
 
+_SECRET_NAME_PARTS = (
+    "TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PASSWD",
+    "CREDENTIAL",
+    "API_KEY",
+    "APIKEY",
+    "ACCESS_KEY",
+    "PRIVATE_KEY",
+)
+
+
+def _test_environment() -> dict[str, str]:
+    """Return the environment without credentials.
+
+    The test command executes code from the PR and from the LLM.
+    """
+
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not any(part in name.upper() for part in _SECRET_NAME_PARTS)
+    }
+
+
 def _run_fixer_tests(
     command: tuple[str, ...],
     repo_path: Path,
@@ -248,6 +294,7 @@ def _run_fixer_tests(
         result = subprocess.run(
             command,
             cwd=repo_path,
+            env=_test_environment(),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -308,8 +355,9 @@ def _request_commit_approval(
 
     try:
         response = input(
-            "\nType YES to commit and push these changes, "
-            "or anything else to discard them: "
+            "\nThe test command will run this PR's code on your machine.\n"
+            "Type YES to test these changes and, if the tests pass, commit "
+            "and push them, or anything else to discard them: "
         )
     except EOFError:
         # Non-interactive execution must fail closed.
@@ -414,6 +462,128 @@ def _is_guard_clause_insertion(
 
     return bool(finding_names & guard_names)
 
+def _finding_ranges(
+    path: str,
+    tree: ast.AST,
+    lines: list[str],
+    finding_lines: list[int],
+) -> tuple[list[tuple[int, int]], list[str]]:
+    """Return the line range each finding allows to change, and any errors."""
+
+    statements = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt):
+            decorators = getattr(node, "decorator_list", [])
+            start = min([node.lineno, *(item.lineno for item in decorators)])
+            statements.append((start, node.end_lineno))
+
+    ranges = []
+    errors = []
+
+    for line in finding_lines:
+        # Select the smallest statement containing the finding.
+        containing = [
+            (start, end) for start, end in statements if start <= line <= end
+        ]
+
+        if containing:
+            ranges.append(
+                min(containing, key=lambda item: (item[1] - item[0], item[0]))
+            )
+        elif 1 <= line <= len(lines):
+            # A module-level comment or blank line: allow its comment block.
+            def is_comment(number: int) -> bool:
+                return (
+                    1 <= number <= len(lines)
+                    and lines[number - 1].lstrip().startswith("#")
+                )
+
+            start = end = line
+            if is_comment(line):
+                while is_comment(start - 1):
+                    start -= 1
+                while is_comment(end + 1):
+                    end += 1
+            ranges.append((start, end))
+        else:
+            errors.append(
+                f"{path}: finding line {line} is not in the file"
+            )
+
+    return ranges, errors
+
+
+def _insertion_in_scope(
+    updated: str,
+    index: int,
+    start_index: int,
+    end_index: int,
+    original_tree: ast.AST,
+    allowed_ranges: list[tuple[int, int]],
+) -> bool:
+    """Allow insertions inside the finding statement, or a guard before it."""
+
+    # Strictly between the statement's first and last line.
+    if any(start <= index < end for start, end in allowed_ranges):
+        return True
+
+    return any(
+        start - 1 <= index < end for start, end in allowed_ranges
+    ) and _is_guard_clause_insertion(
+        updated,
+        start_index,
+        end_index,
+        original_tree,
+        allowed_ranges,
+    )
+
+
+def _text_scope_errors(
+    path: str,
+    original: str,
+    updated: str,
+    finding_lines: list[int],
+) -> list[str]:
+    """Reject edits to a non-Python file that are far from every finding."""
+
+    matcher = difflib.SequenceMatcher(
+        a=original.splitlines(keepends=True),
+        b=updated.splitlines(keepends=True),
+        autojunk=False,
+    )
+
+    return [
+        f"{path}: change at original line {i1 + 1} is more than "
+        f"{TEXT_SCOPE_LINES} lines from any finding"
+        for tag, i1, i2, _, _ in matcher.get_opcodes()
+        if tag != "equal"
+        and not any(
+            line - TEXT_SCOPE_LINES <= i1 + 1
+            and max(i1 + 1, i2) <= line + TEXT_SCOPE_LINES
+            for line in finding_lines
+        )
+    ]
+
+
+def _behaviour(source: str) -> str:
+    """Return a form of the code that ignores formatting and docstrings."""
+
+    tree = ast.parse(source)
+
+    for node in ast.walk(tree):
+        if (
+            isinstance(
+                node,
+                (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+            )
+            and ast.get_docstring(node, clean=False) is not None
+        ):
+            node.body = node.body[1:]
+
+    return ast.dump(tree)
+
+
 def _reconstruct_scoped_plan(
     plan: FixResult,
     originals: dict[Path, bytes],
@@ -423,7 +593,8 @@ def _reconstruct_scoped_plan(
     """
     Keep generated Python edits only when they fall inside the
     smallest AST statement containing a review finding.
-    Restore all other lines from the original file.
+    Restore all other lines from the original file, but reject the plan
+    if a discarded edit changed behaviour: the kept edits may rely on it.
     """
 
     findings_by_path: dict[str, list[int]] = {}
@@ -441,20 +612,26 @@ def _reconstruct_scoped_plan(
 
         if target.suffix != ".py":
             original = originals[target].decode("utf-8")
-
-            if patch.new_content != original:
-                errors.append(
-                    f"{patch.path}: non-Python changes are not currently "
-                    "supported by scoped validation"
+            updated = _match_original_format(
+                patch.new_content,
+                originals[target],
+            )
+            errors.extend(
+                _text_scope_errors(
+                    patch.path,
+                    original,
+                    updated,
+                    findings_by_path.get(patch.path, []),
                 )
-            else:
-                reconstructed_patches.append(patch)
-
+            )
+            reconstructed_patches.append(
+                patch.model_copy(update={"new_content": updated})
+            )
             continue
 
         original_bytes = originals[target]
         original = original_bytes.decode("utf-8")
-        generated = _preserve_final_newline(
+        generated = _match_original_format(
             patch.new_content,
             original_bytes,
         )
@@ -468,32 +645,13 @@ def _reconstruct_scoped_plan(
             )
             continue
 
-        allowed_ranges = []
-
-        for finding_line in findings_by_path.get(patch.path, []):
-            candidates = [
-                node
-                for node in ast.walk(tree)
-                if isinstance(node, ast.stmt)
-                and hasattr(node, "end_lineno")
-                and node.lineno <= finding_line <= node.end_lineno
-            ]
-
-            if not candidates:
-                errors.append(
-                    f"{patch.path}: finding line {finding_line} "
-                    "does not identify a Python statement"
-                )
-                continue
-
-            node = min(
-                candidates,
-                key=lambda item: (
-                    item.end_lineno - item.lineno,
-                    item.lineno,
-                ),
-            )
-            allowed_ranges.append((node.lineno, node.end_lineno))
+        allowed_ranges, range_errors = _finding_ranges(
+            patch.path,
+            tree,
+            original.splitlines(),
+            findings_by_path.get(patch.path, []),
+        )
+        errors.extend(range_errors)
 
         if not allowed_ranges:
             errors.append(
@@ -511,24 +669,15 @@ def _reconstruct_scoped_plan(
         )
 
         accepted = []
+        dropped_lines = []
 
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == "equal":
                 continue
 
             if tag == "insert":
-                in_scope = (
-                    any(
-                        start - 1 <= i1 < end
-                        for start, end in allowed_ranges
-                    )
-                    and _is_guard_clause_insertion(
-                        generated,
-                        j1,
-                        j2,
-                        tree,
-                        allowed_ranges,
-                    )
+                in_scope = _insertion_in_scope(
+                    generated, i1, j1, j2, tree, allowed_ranges
                 )
 
             else:
@@ -540,16 +689,9 @@ def _reconstruct_scoped_plan(
                     for line in range(i1 + 1, i2 + 1)
                 )
 
-            # Ignore unrelated generated edits. They are not copied into
-            # the reconstructed patch.
+            # Out-of-scope edits are not copied into the reconstructed patch.
             if not in_scope:
-                continue
-
-            if tag == "replace" and (i2 - i1) != (j2 - j1):
-                errors.append(
-                    f"{patch.path}: ambiguous replacement at original "
-                    f"lines {i1 + 1}-{i2}; refusing unsafe scope"
-                )
+                dropped_lines.append(i1 + 1)
                 continue
 
             accepted.append((i1, i2, j1, j2))
@@ -562,6 +704,26 @@ def _reconstruct_scoped_plan(
             reconstructed_lines[i1:i2] = generated_lines[j1:j2]
 
         reconstructed = "".join(reconstructed_lines)
+
+        if dropped_lines:
+            try:
+                harmless = _behaviour(generated) == _behaviour(reconstructed)
+            except SyntaxError as exc:
+                errors.append(
+                    f"{patch.path}: generated Python has a syntax error "
+                    f"at line {exc.lineno}"
+                )
+                continue
+
+            if not harmless:
+                errors.append(
+                    f"{patch.path}: code changes near original line(s) "
+                    f"{', '.join(map(str, dropped_lines))} are outside the "
+                    "statement containing the finding, and the fix may not "
+                    "work without them. Fix the finding within its own "
+                    "statement, without new imports or helpers"
+                )
+                continue
 
         reconstructed_patches.append(
             patch.model_copy(
@@ -608,7 +770,7 @@ def _change_scope_errors(
 
         original_bytes = originals[target]
         original = original_bytes.decode("utf-8")
-        updated = _preserve_final_newline(
+        updated = _match_original_format(
             patch.new_content,
             original_bytes,
         )
@@ -625,34 +787,13 @@ def _change_scope_errors(
             )
             continue
 
-        allowed_ranges = []
-
-        for finding_line in findings_by_path.get(patch.path, []):
-            candidates = [
-                node
-                for node in ast.walk(tree)
-                if isinstance(node, ast.stmt)
-                and hasattr(node, "end_lineno")
-                and node.lineno <= finding_line <= node.end_lineno
-            ]
-
-            if not candidates:
-                errors.append(
-                    f"{patch.path}: finding line {finding_line} "
-                    "does not identify a Python statement"
-                )
-                continue
-
-            # Select the smallest statement containing the finding.
-            node = min(
-                candidates,
-                key=lambda item: (
-                    item.end_lineno - item.lineno,
-                    item.lineno,
-                ),
-            )
-
-            allowed_ranges.append((node.lineno, node.end_lineno))
+        allowed_ranges, range_errors = _finding_ranges(
+            patch.path,
+            tree,
+            original.splitlines(),
+            findings_by_path.get(patch.path, []),
+        )
+        errors.extend(range_errors)
 
         if not allowed_ranges:
             continue
@@ -671,34 +812,11 @@ def _change_scope_errors(
                 continue
 
             if tag == "insert":
-                in_scope = (
-                    any(
-                        start - 1 <= i1 < end
-                        for start, end in allowed_ranges
-                    )
-                    and _is_guard_clause_insertion(
-                        updated,
-                        j1,
-                        j2,
-                        tree,
-                        allowed_ranges,
-                    )
+                in_scope = _insertion_in_scope(
+                    updated, i1, j1, j2, tree, allowed_ranges
                 )
 
-            elif tag == "replace":
-                if (i2 - i1) != (j2 - j1):
-                    errors.append(
-                        f"{patch.path}: ambiguous replacement at original "
-                        f"lines {i1 + 1}-{i2}; refusing unsafe scope"
-                    )
-                    continue
-
-                in_scope = all(
-                    any(start <= line <= end for start, end in allowed_ranges)
-                    for line in range(i1 + 1, i2 + 1)
-                )
-
-            else:  # delete
+            else:
                 in_scope = all(
                     any(start <= line <= end for start, end in allowed_ranges)
                     for line in range(i1 + 1, i2 + 1)
@@ -793,35 +911,30 @@ def _generate_valid_plan(
             f"{MAX_VALIDATION_ATTEMPTS})..."
         )
 
-        plan = generate_structured(
-            provider=provider,  # type: ignore[arg-type]
-            model=model,
-            system_prompt=FIXER_SYSTEM,
-            user_prompt=current_prompt,
-            schema=FixResult,
-        )
-
-        # Validate every returned path before considering file changes.
-        seen_paths = set()
-
-        for patch in plan.file_patches:
-            if patch.path in seen_paths:
-                raise ValueError(
-                    f"Duplicate patch path returned by LLM: {patch.path}"
-                )
-
-            seen_paths.add(patch.path)
-
-            if patch.path not in targets:
-                raise ValueError(
-                    f"LLM returned an unexpected path: {patch.path!r}. "
-                    f"Allowed paths: {sorted(targets.keys())!r}"
-                )
-
         errors = []
-        error_type = "change-scope reconstruction"
+        error_type = "response"
 
-        if originals is not None and findings is not None:
+        try:
+            plan = generate_structured(
+                provider=provider,  # type: ignore[arg-type]
+                model=model,
+                system_prompt=FIXER_SYSTEM,
+                user_prompt=current_prompt,
+                schema=FixResult,
+            )
+        except (RuntimeError, ValueError) as exc:
+            # Invalid JSON, or JSON that does not match the schema.
+            errors.append(f"The response was not usable: {exc}")
+        else:
+            errors.extend(
+                f"LLM returned an unexpected path: {patch.path!r}. "
+                f"Allowed paths: {sorted(targets)!r}"
+                for patch in plan.file_patches
+                if patch.path not in targets
+            )
+
+        if not errors and originals is not None and findings is not None:
+            error_type = "change-scope reconstruction"
             plan, errors = _reconstruct_scoped_plan(
                 plan,
                 originals,
@@ -890,39 +1003,109 @@ def _find_matching_threads(
     threads: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """
-    Find unresolved GitHub threads matching the latest review findings.
+    Find unresolved agent review threads on the lines of these findings.
 
-    Historical threads are used only for matching replies, never as
-    instructions for generating fixes.
+    The wording may differ, because a finding on a line that already has an
+    open comment is not posted again. Threads are used only for replies,
+    never as instructions for generating fixes.
     """
 
-    expected = {
-        (
-            finding.path,
-            finding.line,
-            f"**[{finding.severity}]** {finding.body}".strip(),
+    expected = {(finding.path, finding.line) for finding in findings}
+
+    return [
+        thread
+        for thread in threads
+        if (thread.get("path"), thread.get("line")) in expected
+        and any(
+            _REVIEW_COMMENT_PATTERN.match((comment.get("body") or "").strip())
+            for comment in (thread.get("comments") or {}).get("nodes", [])[:1]
         )
+    ]
+
+
+def _build_prompt(
+    findings: list[LineCommentItem],
+    contents: dict[str, str],
+) -> str:
+    """Describe the findings and the files the model may change."""
+
+    finding_sections = [
+        f"File: {finding.path}:{finding.line}\n"
+        f"Severity: {finding.severity}\n"
+        f"Finding: {finding.body}"
         for finding in findings
-    }
+    ]
+    file_sections = [
+        f"===== FILE {path} =====\n{content}"
+        for path, content in sorted(contents.items())
+    ]
+    allowed_path_list = "\n".join(f"- {path}" for path in sorted(contents))
 
-    matches = []
+    return (
+            "TASK\n"
+            "Fix the latest verified PR review findings.\n\n"
 
-    for thread in threads:
-        thread_path = thread.get("path")
-        thread_line = thread.get("line")
+            "SCOPE\n"
+            "Only make changes necessary to resolve these findings.\n"
+            "Do not fix other issues or perform unrelated refactoring.\n\n"
 
-        for comment in (thread.get("comments") or {}).get("nodes", []):
-            key = (
-                thread_path,
-                thread_line,
-                (comment.get("body") or "").strip(),
-            )
+            "MINIMAL CHANGE REQUIREMENT\n"
+            "Treat the supplied current files as the exact baseline.\n"
+            "Preserve all existing content that does not need to change.\n"
+            "Do not remove or rewrite module docstrings, comments, imports,\n"
+            "blank lines, or unrelated functions.\n"
+            "For each finding, change only the smallest relevant code section.\n"
+            "Return the complete updated file, not a fragment or diff.\n\n"
 
-            if key in expected:
-                matches.append(thread)
-                break
+            "ALLOWED PATCH PATHS\n"
+            f"{allowed_path_list}\n\n"
 
-    return matches
+            "LATEST REVIEW FINDINGS\n"
+            + "\n\n".join(finding_sections)
+            + "\n\nCURRENT FILES (AUTHORITATIVE BASELINE)\n"
+            + "\n\n".join(file_sections)
+            + "\n\n"
+              "IMPORTANT: Before returning your JSON, compare every proposed "
+              "file against its supplied original. Ensure that all unrelated "
+              "content has been preserved."
+    )
+
+
+def _generate_plan_per_file(
+    provider: str,
+    model: str,
+    contents: dict[str, str],
+    targets: dict[str, Path],
+    originals: dict[Path, bytes],
+    findings: list[LineCommentItem],
+) -> FixResult | None:
+    """Fix files one at a time and combine the plans that pass validation."""
+
+    plans = []
+
+    for path in sorted(targets):
+        file_findings = [item for item in findings if item.path == path]
+        plan = _generate_valid_plan(
+            provider,
+            model,
+            _build_prompt(file_findings, {path: contents[path]}),
+            {path: targets[path]},
+            originals,
+            file_findings,
+        )
+        if plan is None:
+            print(f"No valid fix for {path}; it needs human review.")
+        else:
+            plans.append(plan)
+
+    if not plans:
+        return None
+
+    return FixResult(
+        commit_message=plans[0].commit_message,
+        reply_summary=" ".join(plan.reply_summary for plan in plans),
+        file_patches=[patch for plan in plans for patch in plan.file_patches],
+    )
 
 
 def run_fix_pass(
@@ -986,6 +1169,12 @@ def run_fix_pass(
             "Refusing to modify files."
         )
 
+    if is_fork_pr(owner, repo_name, pr_number):
+        raise RuntimeError(
+            "This PR comes from a fork. Fixes are pushed to the base "
+            "repository, so they would never reach it. Refusing to continue."
+        )
+
     _assert_reviewed_pr_head(
         owner,
         repo_name,
@@ -1004,7 +1193,7 @@ def run_fix_pass(
         print("No file paths found in the latest review findings.")
         return 0
 
-    file_sections = []
+    contents: dict[str, str] = {}
     targets: dict[str, Path] = {}
     originals: dict[Path, bytes] = {}
 
@@ -1019,60 +1208,21 @@ def run_fix_pass(
             continue
 
         original_bytes = target.read_bytes()
-        content = original_bytes.decode("utf-8")
+
+        try:
+            contents[relative] = original_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            print(f"Skipping {relative}: it is not UTF-8 text.")
+            continue
 
         targets[relative] = target
         originals[target] = original_bytes
 
-        file_sections.append(
-            f"===== FILE {relative} =====\n{content}"
-        )
-
-    if not file_sections:
+    if not contents:
         print("No existing files found for the latest review findings.")
         return 0
 
-    finding_sections = []
-
-    for finding in findings:
-        finding_sections.append(
-            f"File: {finding.path}:{finding.line}\n"
-            f"Severity: {finding.severity}\n"
-            f"Finding: {finding.body}"
-        )
-
-    allowed_path_list = "\n".join(
-        f"- {path}" for path in sorted(targets)
-    )
-
-    prompt = (
-            "TASK\n"
-            "Fix the latest verified PR review findings.\n\n"
-
-            "SCOPE\n"
-            "Only make changes necessary to resolve these findings.\n"
-            "Do not fix other issues or perform unrelated refactoring.\n\n"
-
-            "MINIMAL CHANGE REQUIREMENT\n"
-            "Treat the supplied current files as the exact baseline.\n"
-            "Preserve all existing content that does not need to change.\n"
-            "Do not remove or rewrite module docstrings, comments, imports,\n"
-            "blank lines, or unrelated functions.\n"
-            "For each finding, change only the smallest relevant code section.\n"
-            "Return the complete updated file, not a fragment or diff.\n\n"
-
-            "ALLOWED PATCH PATHS\n"
-            f"{allowed_path_list}\n\n"
-
-            "LATEST REVIEW FINDINGS\n"
-            + "\n\n".join(finding_sections)
-            + "\n\nCURRENT FILES (AUTHORITATIVE BASELINE)\n"
-            + "\n\n".join(file_sections)
-            + "\n\n"
-              "IMPORTANT: Before returning your JSON, compare every proposed "
-              "file against its supplied original. Ensure that all unrelated "
-              "content has been preserved."
-    )
+    findings = [item for item in findings if item.path in targets]
 
     provider = provider or os.getenv("FIXER_PROVIDER", "ollama")
     model = model or os.getenv(
@@ -1083,11 +1233,17 @@ def run_fix_pass(
     plan = _generate_valid_plan(
         provider,
         model,
-        prompt,
+        _build_prompt(findings, contents),
         targets,
         originals,
         findings,
     )
+
+    if plan is None and len(targets) > 1:
+        print("Trying each file separately so one cannot block the others.")
+        plan = _generate_plan_per_file(
+            provider, model, contents, targets, originals, findings
+        )
 
     if plan is None:
         return 0
@@ -1157,12 +1313,7 @@ def run_fix_pass(
         if not changed:
             return 0
 
-        _run_fixer_tests(
-            command=fixer_test_command,
-            repo_path=repo_path,
-        )
-
-        # Tests passing is not sufficient: a human must approve the exact diff.
+        # A human must approve the exact diff before any of it is executed.
         if not _request_commit_approval(repo_path, changed):
             rollback_errors = _rollback_changes(
                 changed,
@@ -1183,12 +1334,14 @@ def run_fix_pass(
             )
             return 0
 
+        _run_fixer_tests(
+            command=fixer_test_command,
+            repo_path=repo_path,
+        )
+
         # Ensure the files still contain the approved patch before staging.
         for patch, target in patches_to_apply:
-            expected_content = patch.new_content
-            if expected_content and not expected_content.endswith("\n"):
-                expected_content += "\n"
-            if target.read_bytes() != expected_content.encode("utf-8"):
+            if target.read_bytes() != patch.new_content.encode("utf-8"):
                 raise RuntimeError(
                     f"File changed while awaiting approval: {patch.path}. "
                     "Refusing to commit an unapproved change."
@@ -1217,8 +1370,16 @@ def run_fix_pass(
                 f"Expected {expected}, got {set(staged)}"
             )
 
+        # Look for leftover conflict markers. Whitespace is not an error:
+        # CRLF files and existing trailing spaces are legitimate.
         run_git(
-            ["diff", "--cached", "--check"],
+            [
+                "-c",
+                "core.whitespace=-trailing-space,-space-before-tab,cr-at-eol",
+                "diff",
+                "--cached",
+                "--check",
+            ],
             repo_path,
         )
 
@@ -1273,6 +1434,19 @@ def run_fix_pass(
         expected_head_sha,
     )
 
+    # Match threads before pushing: once the commented line changes, GitHub
+    # marks the thread outdated and stops reporting its line.
+    fixed_paths = {relative for relative, _ in changed}
+    matching_threads = []
+
+    try:
+        matching_threads = _find_matching_threads(
+            [item for item in findings if item.path in fixed_paths],
+            fetch_unresolved_threads(owner, repo_name, pr_number),
+        )
+    except Exception as exc:
+        print(f"Warning: unable to find review threads to reply to: {exc}")
+
     # Keep a successful local commit if pushing fails.
     run_git(
         ["push", "origin", expected_branch],
@@ -1284,20 +1458,7 @@ def run_fix_pass(
         repo_path,
     )
 
-    # Fetch threads only to reply to comments matching these findings.
-    # They are not used to generate the fix.
     try:
-        threads = fetch_unresolved_threads(
-            owner,
-            repo_name,
-            pr_number,
-        )
-
-        matching_threads = _find_matching_threads(
-            findings,
-            threads,
-        )
-
         for thread in matching_threads:
             thread_id = thread.get("id")
 

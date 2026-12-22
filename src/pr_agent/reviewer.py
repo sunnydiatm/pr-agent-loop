@@ -1,23 +1,49 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any, TypeVar
 
+from .config import _positive_int
 from .gh_client import (
+    RepositoryTreeTruncatedError,
+    fetch_unresolved_threads,
+    get_authenticated_user_login,
     get_file_contents,
     get_pr_diff_summary,
     get_pr_head,
     get_python_file_paths,
     post_review_comments,
 )
+from .git_ops import has_commit, list_python_files_at, read_file_at
+from .historical_thread_resolver import select_agent_authored_threads
 from .llm_client import generate_structured
-from .schemas import ReviewResult
-from .utils.diff_utils import changed_right_side_lines
+from .schemas import (
+    FindingVerificationResult,
+    LineCommentItem,
+    ReviewResult,
+)
+from .utils.diff_utils import annotate_patch, changed_right_side_lines
 from .verifier import verify_findings
 from .repository_context import (
+    MAX_CONTEXT_CHARS,
     build_repository_context,
     format_repository_context,
 )
+
+T = TypeVar("T")
+
+MAX_LLM_ATTEMPTS = 2
+
+# Characters of diff per LLM request, and requests per review. Both can be
+# changed with REVIEW_BATCH_CHARS and REVIEW_MAX_BATCHES.
+DEFAULT_BATCH_CHARS = 100_000
+DEFAULT_MAX_BATCHES = 20
+
+# Characters of full source given to the verifier before using excerpts.
+MAX_SOURCE_CHARS = 60_000
+EXCERPT_LINES = 60
 
 REVIEWER_SYSTEM = """
 You are a careful senior software engineer reviewing a GitHub pull request.
@@ -61,7 +87,10 @@ Only report defects introduced by the diff. A defect may be visible
 through the interaction between changed code and an unchanged dependency.
 Do not report pre-existing defects as introduced by this PR.
 Files outside the diff are supporting evidence, not valid inline-comment
-locations. Continue to comment only on changed right-side lines.
+locations.
+
+If a module was deleted or renamed, check the repository context for code that
+still imports its old path. Report that on the deleted or renamed file.
 
 Reverse-dependency discovery is bounded and may be incomplete.
 Use supplied callers as evidence, but do not assume that every caller
@@ -75,10 +104,117 @@ Return JSON matching:
     {"path":"src/file.py","line":12,"severity":"MAJOR","body":"specific actionable issue"}
   ]
 }
-Only comment on lines that exist on the RIGHT/new side of the supplied diff.
+Each diff line is prefixed with its line number in the new file and " | ".
+Use that number for "line", and prefer added lines (marked "+").
+Deleted lines have no number. To report a defect caused by a deletion, use the
+nearest numbered line and say in the body what was removed.
 Severity must be CRITICAL, MAJOR, or NIT. Keep comments concise and actionable.
 Set approve true only when there are no actionable findings.
 """
+
+
+def _with_retry(call: Callable[[], T]) -> T:
+    """Repeat an LLM call whose reply was unusable, then give up."""
+    for attempt in range(1, MAX_LLM_ATTEMPTS):
+        try:
+            return call()
+        except (RuntimeError, ValueError) as exc:
+            print(f"LLM attempt {attempt} failed, retrying: {exc}")
+    return call()
+
+
+def _file_list(paths: list[str], limit: int = 20) -> str:
+    shown = ", ".join(f"`{path}`" for path in paths[:limit])
+    extra = len(paths) - limit
+    return f"{shown} and {extra} more" if extra > 0 else shown
+
+
+def _incomplete_notice(reasons: list[str]) -> str:
+    return (
+        "**This PR was not fully reviewed, so it is not approved:**\n"
+        + "\n".join(f"- {reason}" for reason in reasons)
+    )
+
+
+def _split_diff(
+    parts: list[tuple[str, str, str]],
+    limit: int,
+) -> tuple[list[list[tuple[str, str]]], list[str]]:
+    """Pack (path, header, diff) parts into batches of roughly `limit` chars.
+
+    Lines carry their own numbers, so a large file can be split anywhere.
+    Also return the files containing lines too long to include in full.
+    """
+
+    chunks: list[tuple[str, str]] = []
+    truncated: list[str] = []
+
+    for path, header, text in parts:
+        if len(header) + len(text) <= limit:
+            chunks.append((path, f"{header}\n{text}"))
+            continue
+
+        current: list[str] = []
+        size = 0
+        for line in text.split("\n"):
+            if len(line) > limit:
+                line = line[:limit] + " [line truncated]"
+                if path not in truncated:
+                    truncated.append(path)
+            if current and size + len(line) > limit:
+                chunks.append((path, "\n".join([header, *current])))
+                current, size = [], 0
+            current.append(line)
+            size += len(line) + 1
+        chunks.append((path, "\n".join([header, *current])))
+
+    batches: list[list[tuple[str, str]]] = []
+    size = 0
+    for chunk in chunks:
+        if not batches or size + len(chunk[1]) > limit:
+            batches.append([])
+            size = 0
+        batches[-1].append(chunk)
+        size += len(chunk[1])
+
+    return batches, truncated
+
+
+def _excerpt(source: str, line_numbers: list[int]) -> str:
+    """Return numbered lines around each finding in a very large file."""
+    lines = source.split("\n")
+    wanted = sorted(
+        {
+            index
+            for number in line_numbers
+            for index in range(
+                max(0, number - 1 - EXCERPT_LINES),
+                min(len(lines), number + EXCERPT_LINES),
+            )
+        }
+    )
+    return "[Excerpt of a large file, with line numbers]\n" + "\n".join(
+        f"{index + 1:>6} | {lines[index][:500]}" for index in wanted
+    )
+
+
+def _lines_with_open_comments(
+    owner: str, repo_name: str, pr_number: int
+) -> set[tuple[str, int]]:
+    """Return where this account already has an unresolved review comment."""
+    try:
+        threads = select_agent_authored_threads(
+            fetch_unresolved_threads(owner, repo_name, pr_number),
+            get_authenticated_user_login(),
+        )
+    except Exception as exc:
+        print(f"Warning: could not check for existing comments: {exc}")
+        return set()
+    return {
+        (thread["path"], thread["line"])
+        for thread in threads
+        if thread.get("line")
+    }
 
 
 def run_review(
@@ -88,123 +224,275 @@ def run_review(
     *,
     provider: str | None = None,
     publish: bool = True,
+    repo_path: Path | None = None,
 ) -> ReviewResult:
+    """Review a PR, reading files from `repo_path` if it has the PR's commit."""
+
     owner, repo_name = repo_full_name.split("/", 1)
     head_branch, head_sha, files = get_pr_diff_summary(
         owner, repo_name, pr_number
     )
-    diff_parts = []
-    valid_lines: dict[str, set[int]] = {}
-    for item in files:
-        patch = item.get("patch") or ""
-        if not patch:
-            continue
-        diff_parts.append(f"FILE: {item['filename']} ({item['status']})\n{patch}")
-        valid_lines[item["filename"]] = changed_right_side_lines(patch)
+    batch_chars = _positive_int("REVIEW_BATCH_CHARS", DEFAULT_BATCH_CHARS)
+    max_batches = _positive_int("REVIEW_MAX_BATCHES", DEFAULT_MAX_BATCHES)
 
-    if not diff_parts:
-        result = ReviewResult(
-            summary="No reviewable text diff was returned by GitHub.",
-            approve=True,
+    parts: list[tuple[str, str, str]] = []
+    valid_lines: dict[str, set[int]] = {}
+    # Anything listed here means part of the PR was not checked.
+    incomplete: list[str] = []
+    unpatched: list[str] = []
+
+    for item in files:
+        path = item["filename"]
+        patch = item.get("patch") or ""
+        previous = item.get("previous_filename")
+        header = f"FILE: {path} ({item['status']})"
+        if previous:
+            header = f"FILE: {path} (renamed from {previous})"
+
+        if patch:
+            parts.append((path, header, annotate_patch(patch)))
+        elif item.get("pure_rename") and path.endswith(".py"):
+            # Content is unchanged, but importers of the old path may break.
+            parts.append((path, header, "(no content changes)"))
+        else:
+            if not item.get("empty"):
+                unpatched.append(path)
+            continue
+        valid_lines[path] = changed_right_side_lines(patch)
+
+    if unpatched:
+        incomplete.append(
+            "GitHub returned no text diff (binary, too large, or renamed "
+            f"without edits): {_file_list(unpatched)}"
         )
+
+    if not parts:
+        summary = "No reviewable text diff was returned by GitHub."
+        if incomplete:
+            summary += "\n\n" + _incomplete_notice(incomplete)
+        result = ReviewResult(summary=summary, approve=not incomplete)
         result._head_branch = head_branch
         result._head_sha = head_sha
         return result
 
     provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
     model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
-    diff_text = "\n\n".join(diff_parts)
 
-    repository_context = build_repository_context(
-        owner,
-        repo_name,
-        files,
-        head_sha,
-        fetch_file=get_file_contents,
-        list_python_files=get_python_file_paths,
-    )
+    batches, truncated = _split_diff(parts, batch_chars)
+    if truncated:
+        incomplete.append(
+            f"Some lines were too long to review: {_file_list(truncated)}"
+        )
+    if len(batches) > max_batches:
+        left_out = list(
+            dict.fromkeys(
+                path for batch in batches[max_batches:] for path, _ in batch
+            )
+        )
+        incomplete.append(
+            "The PR is too large to review in full. Not or only partly "
+            f"reviewed: {_file_list(left_out)}"
+        )
+        batches = batches[:max_batches]
 
-    repository_context_text = format_repository_context(
-        repository_context
-    )
+    use_clone = repo_path is not None and has_commit(repo_path, head_sha)
+    unreadable: set[str] = set()
+    fetched: dict[str, str] = {}
+    python_files: list[str] | None = None
 
-    reviewer_prompt = diff_text
-    if repository_context_text:
-        reviewer_prompt += "\n\n" + repository_context_text
+    def fetch_text(
+        owner: str, repo_name: str, path: str, ref: str
+    ) -> str | None:
+        """Fetch a file, recording it instead of failing if it is not text."""
+        if path in unreadable:
+            return None
+        if path not in fetched:
+            try:
+                fetched[path] = (
+                    read_file_at(repo_path, ref, path)
+                    if use_clone
+                    else get_file_contents(owner, repo_name, path, ref)
+                )
+            except ValueError as exc:
+                print(f"Skipping unreadable file {path}: {exc}")
+                unreadable.add(path)
+                return None
+        return fetched[path]
 
-    # Stage 1: Generate candidate findings from the PR diff.
-    result = generate_structured(
-        provider=provider,  # type: ignore[arg-type]
-        model=model,
-        system_prompt=REVIEWER_SYSTEM,
-        user_prompt=reviewer_prompt,
-        schema=ReviewResult,
-    )
+    def list_python_files(owner: str, repo_name: str, ref: str) -> list[str]:
+        nonlocal python_files
+        if python_files is None:
+            try:
+                python_files = (
+                    list_python_files_at(repo_path, ref)
+                    if use_clone
+                    else get_python_file_paths(owner, repo_name, ref)
+                )
+            except RepositoryTreeTruncatedError as exc:
+                print(f"Skipping the search for callers: {exc}")
+                python_files = []
+        return python_files
 
-    # Reject hallucinated paths and line numbers.
-    candidates = [
+    results: list[ReviewResult] = []
+    verified: list[LineCommentItem] = []
+    uncertain_count = 0
+    outside_diff = 0
+
+    for number, batch in enumerate(batches, start=1):
+        if len(batches) > 1:
+            print(f"Reviewing part {number}/{len(batches)}...")
+
+        batch_paths = {path for path, _ in batch}
+        diff_text = "\n\n".join(text for _, text in batch)
+
+        repository_context = build_repository_context(
+            owner,
+            repo_name,
+            [item for item in files if item["filename"] in batch_paths],
+            head_sha,
+            fetch_file=fetch_text,
+            list_python_files=list_python_files,
+            max_chars=min(MAX_CONTEXT_CHARS, batch_chars),
+        )
+
+        reviewer_prompt = diff_text
+        if len(batches) > 1:
+            reviewer_prompt = (
+                f"This is part {number} of {len(batches)} of a large PR. The "
+                "other parts are reviewed separately, so do not report code "
+                "as missing only because it is not shown here.\n\n"
+                + reviewer_prompt
+            )
+        context_text = format_repository_context(repository_context)
+        if context_text:
+            reviewer_prompt += "\n\n" + context_text
+
+        # Stage 1: Generate candidate findings from the PR diff.
+        part_result = _with_retry(
+            lambda: generate_structured(
+                provider=provider,  # type: ignore[arg-type]
+                model=model,
+                system_prompt=REVIEWER_SYSTEM,
+                user_prompt=reviewer_prompt,
+                schema=ReviewResult,
+            )
+        )
+        results.append(part_result)
+
+        # Findings on files outside the diff cannot be checked against it.
+        # A wrong line number does not make a finding wrong, so keep those.
+        candidates = [
+            comment
+            for comment in part_result.comments
+            if comment.path in valid_lines
+        ]
+        outside_diff += len(part_result.comments) - len(candidates)
+
+        if not candidates:
+            continue
+
+        # Stage 2: Independently verify candidates at the PR SHA.
+        source_files: dict[str, Any] = dict(repository_context)
+        source_chars = 0
+
+        for path in dict.fromkeys(comment.path for comment in candidates):
+            if path in source_files:
+                continue
+            try:
+                source = fetch_text(owner, repo_name, path, head_sha)
+            except Exception as exc:
+                # A deleted file is absent at the PR head; the diff
+                # still contains everything that was removed.
+                if getattr(exc, "status", None) != 404:
+                    raise
+                source = None
+
+            if source is None:
+                continue
+            if source_chars + len(source) > MAX_SOURCE_CHARS:
+                source = _excerpt(
+                    source, [c.line for c in candidates if c.path == path]
+                )
+            source_files[path] = source
+            source_chars += len(source)
+
+        def verify() -> FindingVerificationResult:
+            verification = verify_findings(
+                provider=provider,
+                model=model,
+                diff=diff_text,
+                source_files=source_files,
+                candidates=candidates,
+            )
+            verification.validate_for_candidates(len(candidates))
+            return verification
+
+        for verdict in _with_retry(verify).verdicts:
+            if verdict.verdict == "VALID":
+                verified.append(candidates[verdict.finding_index])
+            elif verdict.verdict == "UNCERTAIN":
+                uncertain_count += 1
+
+    result = results[0]
+    result.summary = "\n\n".join(part.summary for part in results)
+    result.comments = [
         comment
-        for comment in result.comments
-        if comment.path in valid_lines
-        and comment.line in valid_lines[comment.path]
+        for comment in verified
+        if comment.line in valid_lines[comment.path]
+    ]
+    # Verified findings that cannot be attached to an added line.
+    unplaced = [
+        comment
+        for comment in verified
+        if comment.line not in valid_lines[comment.path]
     ]
 
-    # Stage 2: Independently verify candidates against source at the PR SHA.
-    uncertain_count = 0
-
-    if candidates:
-        source_files = dict(repository_context)
-
-        for path in dict.fromkeys(
-                comment.path for comment in candidates
-        ):
-            if path not in source_files:
-                source_files[path] = get_file_contents(
-                    owner,
-                    repo_name,
-                    path,
-                    head_sha,
-                )
-
-        verification = verify_findings(
-            provider=provider,
-            model=model,
-            diff=diff_text,
-            source_files=source_files,
-            candidates=candidates,
+    malformed = sum(part.malformed_comments for part in results)
+    if malformed:
+        incomplete.append(
+            f"{malformed} finding(s) from the reviewer were "
+            "malformed and could not be read"
         )
 
-        verification.validate_for_candidates(len(candidates))
-
-        verdict_by_index = {
-            item.finding_index: item
-            for item in verification.verdicts
-        }
-
-        result.comments = [
-            comment
-            for index, comment in enumerate(candidates)
-            if verdict_by_index[index].verdict == "VALID"
-        ]
-
-        uncertain_count = sum(
-            item.verdict == "UNCERTAIN"
-            for item in verification.verdicts
+    if outside_diff:
+        incomplete.append(
+            f"{outside_diff} finding(s) referred to files outside the "
+            "reviewed diff and were discarded"
         )
-    else:
-        result.comments = []
+
+    unreadable_changes = sorted(unreadable.intersection(valid_lines))
+    if unreadable_changes:
+        incomplete.append(
+            "Only the diff was checked, because the full file could not be "
+            f"read as text: {_file_list(unreadable_changes)}"
+        )
 
     # Approval is based on verification, not the first LLM's opinion.
     result.approve = (
         not result.comments
+        and not unplaced
         and uncertain_count == 0
+        and not incomplete
     )
+
+    if unplaced:
+        result.summary += (
+            "\n\nVerified findings that could not be attached to an added "
+            "line:\n"
+            + "\n".join(
+                f"- **[{c.severity}]** `{c.path}` (near line {c.line}): {c.body}"
+                for c in unplaced
+            )
+        )
 
     if uncertain_count:
         result.summary += (
             f"\n\n{uncertain_count} finding(s) could not be independently "
             "verified. Manual review is recommended."
         )
+
+    if incomplete:
+        result.summary += "\n\n" + _incomplete_notice(incomplete)
 
     if publish:
         # Recheck the PR head immediately before publishing.
@@ -231,16 +519,43 @@ def run_review(
             }
             for c in result.comments
         ]
+        body = result.summary
 
-        post_review_comments(
-            owner,
-            repo_name,
-            pr_number,
-            result.summary,
-            inline,
-            event="COMMENT",
-            commit_id=head_sha,
+        already_open = (
+            _lines_with_open_comments(owner, repo_name, pr_number)
+            if inline
+            else set()
         )
+        repeated = [
+            item
+            for item in inline
+            if (item["path"], item["line"]) in already_open
+        ]
+        inline = [item for item in inline if item not in repeated]
+
+        if repeated:
+            body += (
+                "\n\nNot repeated, because these lines already have an open "
+                "comment: "
+                + _file_list(
+                    [f"{item['path']}:{item['line']}" for item in repeated]
+                )
+            )
+
+        if repeated and not (
+            inline or unplaced or incomplete or uncertain_count
+        ):
+            print("Every finding already has an open comment; not posting.")
+        else:
+            post_review_comments(
+                owner,
+                repo_name,
+                pr_number,
+                body,
+                inline,
+                event="COMMENT",
+                commit_id=head_sha,
+            )
 
     result._head_branch = head_branch
     result._head_sha = head_sha
@@ -257,5 +572,11 @@ if __name__ == "__main__":
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--model")
+    parser.add_argument(
+        "--path",
+        type=Path,
+        help="local clone containing the PR's commit; avoids many API calls",
+    )
     args = parser.parse_args()
-    print(run_review(args.repo, args.pr, args.model).model_dump_json(indent=2))
+    review = run_review(args.repo, args.pr, args.model, repo_path=args.path)
+    print(review.model_dump_json(indent=2))

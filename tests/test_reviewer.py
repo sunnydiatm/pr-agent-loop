@@ -23,6 +23,13 @@ def mock_finding_verification(monkeypatch):
     )
 
     monkeypatch.setattr(
+        reviewer, "fetch_unresolved_threads", lambda *args: []
+    )
+    monkeypatch.setattr(
+        reviewer, "get_authenticated_user_login", lambda: "agent-bot"
+    )
+
+    monkeypatch.setattr(
         reviewer,
         "get_python_file_paths",
         lambda owner, repo_name, ref: [],
@@ -77,7 +84,7 @@ def make_comment(
     )
 
 
-def test_run_review_returns_approved_result_when_no_text_diff(
+def test_run_review_does_not_approve_when_no_text_diff(
     monkeypatch,
 ):
     def fake_get_diff(owner, repo_name, pr_number):
@@ -116,7 +123,7 @@ def test_run_review_returns_approved_result_when_no_text_diff(
         1,
     )
 
-    assert result.approve is True
+    assert result.approve is False
     assert result.comments == []
     assert "No reviewable text diff" in result.summary
 

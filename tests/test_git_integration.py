@@ -124,6 +124,7 @@ def mock_external_services(monkeypatch, reviewed_sha):
     """
 
     monkeypatch.setattr("builtins.input", lambda _prompt: "YES")
+    monkeypatch.setattr(fixer, "is_fork_pr", Mock(return_value=False))
 
     monkeypatch.setattr(
         fixer,
@@ -397,6 +398,7 @@ def test_fix_pass_rejects_changed_remote_pr_head(
     reviewed_sha = git_repositories["reviewed_sha"]
 
     # Simulate GitHub reporting a newer PR commit.
+    monkeypatch.setattr(fixer, "is_fork_pr", Mock(return_value=False))
     monkeypatch.setattr(
         fixer,
         "get_pr_head",

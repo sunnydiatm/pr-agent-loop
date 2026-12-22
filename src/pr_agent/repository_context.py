@@ -5,7 +5,7 @@ import ast
 from collections import deque
 from importlib.util import resolve_name
 from pathlib import PurePosixPath
-from typing import Callable
+from typing import Any, Callable
 
 
 MAX_CONTEXT_FILES = 12
@@ -125,7 +125,7 @@ def _imports_changed_module(
 def build_repository_context(
     owner: str,
     repo_name: str,
-    changed_files: list[dict[str, str]],
+    changed_files: list[dict[str, Any]],
     head_sha: str,
     *,
     fetch_file: Callable[[str, str, str, str], str],
@@ -148,6 +148,18 @@ def build_repository_context(
         for item in changed_files
         if _is_python_file(item.get("filename", ""))
         and item.get("status") != "removed"
+    }
+
+    # Old paths that no longer exist. They cannot be fetched, but any code
+    # still importing them is now broken.
+    gone_paths = {
+        path
+        for item in changed_files
+        for path in (
+            item["filename"] if item.get("status") == "removed" else None,
+            item.get("previous_filename"),
+        )
+        if path and _is_python_file(path)
     }
 
     def enqueue(path: str) -> None:
@@ -215,7 +227,7 @@ def build_repository_context(
             enqueue(test_path)
 
     # Find reverse dependencies: unchanged modules importing changed modules.
-    if list_python_files and changed_paths:
+    if list_python_files and (changed_paths or gone_paths):
         python_paths = list_python_files(
             owner,
             repo_name,
@@ -244,7 +256,7 @@ def build_repository_context(
             if _imports_changed_module(
                 source,
                 path,
-                changed_paths,
+                changed_paths | gone_paths,
             ):
                 if add_to_context(path, source):
                     for test_path in _test_paths(path):
