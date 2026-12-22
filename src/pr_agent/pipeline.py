@@ -3,15 +3,17 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from .cli import readable_errors, repository_name
 from .config import Settings
 from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
-from .gh_client import is_fork_pr
-from .llm_client import LLMServiceError, readable_llm_errors
+from .gh_client import get_pr_head, is_fork_pr
+from .llm_client import LLMServiceError
 from .reviewer import run_review
 from .schemas import SEVERITIES
 from .historical_thread_resolver import (
@@ -20,6 +22,24 @@ from .historical_thread_resolver import (
     resolve_verified_threads,
     shorten,
 )
+
+
+def _wait_for_new_head(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+    old_sha: str,
+    *,
+    attempts: int = 15,
+    delay: float = 2,
+) -> bool:
+    """Wait until GitHub's API shows the commit that was just pushed."""
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(delay)
+        if get_pr_head(owner, repo_name, pr_number)[1] != old_sha:
+            return True
+    return False
 
 
 def run_pr_loop(
@@ -224,6 +244,14 @@ def run_pr_loop(
         print(f"Fixer updated {changed_files} file(s).")
         if round_number < max_rounds:
             print("A new review will run next round.")
+            if not _wait_for_new_head(
+                *repo_full_name.split("/", 1), pr_number, review.head_sha
+            ):
+                print(
+                    "GitHub is not showing the pushed fix yet. "
+                    "Run the command again in a minute to review it."
+                )
+                return
 
     print("Reached max rounds; human review is required.")
 
@@ -237,9 +265,13 @@ def main() -> None:
     parser.add_argument(
         "--pr",
         type=int,
-        default=int(os.getenv("TEST_PR_NUMBER", "0")),
+        default=os.getenv("TEST_PR_NUMBER") or "0",
     )
-    parser.add_argument("--repo", default=os.getenv("TEST_REPO_FULL_NAME"))
+    parser.add_argument(
+        "--repo",
+        type=repository_name,
+        default=os.getenv("TEST_REPO_FULL_NAME") or None,
+    )
     parser.add_argument("--path", default=os.getenv("TEST_REPO_PATH"))
     parser.add_argument("--max-rounds", type=int, default=None)
     parser.add_argument("--reviewer-model")
@@ -275,5 +307,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    with readable_llm_errors():
+    with readable_errors():
         main()

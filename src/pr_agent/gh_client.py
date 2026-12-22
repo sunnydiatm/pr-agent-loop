@@ -108,7 +108,10 @@ def get_file_contents(
 ) -> str:
     """Return a text file's contents at a specific Git reference."""
 
-    repository = _github().get_repo(f"{owner}/{repo_name}")
+    repository = _github().get_repo(
+        f"{owner}/{repo_name}",
+        lazy=True,  # Saves a request per file.
+    )
     content = repository.get_contents(path, ref=ref)
 
     if isinstance(content, list):

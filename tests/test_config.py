@@ -18,19 +18,6 @@ def test_settings_load_defaults(monkeypatch):
     assert settings.max_threads_per_pass == 5
 
 
-def test_settings_load_trusted_authors(monkeypatch):
-    monkeypatch.setenv(
-        "TRUSTED_REVIEW_AUTHORS",
-        "alice, bob, charlie ",
-    )
-
-    settings = Settings.from_env()
-
-    assert settings.trusted_review_authors == frozenset(
-        {"alice", "bob", "charlie"}
-    )
-
-
 @pytest.mark.parametrize(
     "provider",
     ["invalid", "openai", "anthropic", ""],

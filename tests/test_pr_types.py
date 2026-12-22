@@ -231,7 +231,7 @@ def test_is_fork_pr(monkeypatch, head_repo, expected):
 def loop(monkeypatch, tmp_path):
     """Run the loop over scripted reviews and return the fixer mock."""
 
-    def run(rounds, fork=False):
+    def run(rounds, fork=False, head="new-sha"):
         settings = SimpleNamespace(
             validate_for_runtime=lambda: None,
             reviewer_provider="ollama",
@@ -249,6 +249,8 @@ def loop(monkeypatch, tmp_path):
         fix = Mock(return_value=1)
         monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
         monkeypatch.setattr(pipeline, "is_fork_pr", lambda *a: fork)
+        monkeypatch.setattr(pipeline, "get_pr_head", lambda *a: ("branch", head))
+        monkeypatch.setattr(pipeline.time, "sleep", lambda _: None)
         monkeypatch.setattr(pipeline, "run_review", Mock(side_effect=reviews))
         monkeypatch.setattr(pipeline, "run_fix_pass", fix)
         pipeline.run_pr_loop(tmp_path, "o/r", 1, len(rounds))
@@ -681,14 +683,14 @@ TWO_LINES = "@@ -0,0 +1,2 @@\n+a\n+b"
 
 def test_open_comment_is_not_repeated(review):
     result = review(
-        [changed("a.js", TWO_LINES)],
-        [[finding("a.js", 1), finding("a.js", 2)]],
+        [changed("a.js", "@@ -0,0 +1,9 @@\n" + "\n".join("+x" for _ in range(9)))],
+        [[finding("a.js", 1), finding("a.js", 9)]],
         publish=True,
         threads=[open_thread("a.js", 1)],
     )
 
     body, inline = review.posted[0][3:5]
-    assert [item["line"] for item in inline] == [2]
+    assert [item["line"] for item in inline] == [9]
     assert "a.js:1" in body
     assert len(result.comments) == 2
 
@@ -1233,3 +1235,47 @@ def test_dry_run_flag_controls_publishing(monkeypatch, capsys, flags, publish):
     captured = capsys.readouterr()
     assert ReviewResult.model_validate_json(captured.out).summary == "s"
     assert ("nothing was posted" in captured.err) is not publish
+
+
+# Between rounds, and repeat comments
+
+
+def test_next_round_waits_for_github_to_show_the_fix(monkeypatch):
+    heads = iter([("b", "old"), ("b", "old"), ("b", "new")])
+    sleeps = []
+    monkeypatch.setattr(pipeline, "get_pr_head", lambda *a: next(heads))
+    monkeypatch.setattr(pipeline.time, "sleep", sleeps.append)
+
+    assert pipeline._wait_for_new_head("o", "r", 1, "old") is True
+    assert len(sleeps) == 2
+
+
+def test_loop_stops_if_github_never_shows_the_fix(loop, capsys):
+    item = LineCommentItem(**finding())
+
+    fix = loop([[item], [item]], head="sha")
+
+    fix.assert_called_once()
+    assert "not showing the pushed fix" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("line", "inline_count"), [(5, 0), (8, 0), (9, 1)])
+def test_finding_near_an_open_comment_moves_to_the_summary(
+    review, line, inline_count
+):
+    patch = "@@ -0,0 +1,20 @@\n" + "\n".join(f"+l{i}" for i in range(20))
+
+    result = review(
+        [changed("a.js", patch)],
+        [[finding("a.js", line, body="new wording")]],
+        publish=True,
+        threads=[open_thread("a.js", 5)],
+    )
+
+    assert result.approve is False
+    if line == 5:
+        assert review.posted == []
+        return
+    body, inline = review.posted[0][3:5]
+    assert len(inline) == inline_count
+    assert ("new wording" in body) is (inline_count == 0)

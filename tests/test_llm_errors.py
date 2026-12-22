@@ -5,8 +5,10 @@ from unittest.mock import Mock
 
 import openai
 import pytest
+import requests
+from github import GithubException
 
-from src.pr_agent import llm_client, pipeline, reviewer
+from src.pr_agent import cli, llm_client, pipeline, reviewer
 from src.pr_agent.llm_client import LLMServiceError
 from src.pr_agent.schemas import LineCommentItem, ReviewResult
 
@@ -72,14 +74,14 @@ def test_command_ends_with_the_message_and_notes():
     error = LLMServiceError("rate limit")
     error.add_note("No review was posted.")
 
-    with pytest.raises(SystemExit) as caught, llm_client.readable_llm_errors():
+    with pytest.raises(SystemExit) as caught, cli.readable_errors():
         raise error
 
     assert str(caught.value) == "\nError: rate limit\nNo review was posted."
 
 
 def test_other_errors_are_left_alone():
-    with pytest.raises(KeyError), llm_client.readable_llm_errors():
+    with pytest.raises(KeyError), cli.readable_errors():
         raise KeyError("bug")
 
 
@@ -112,3 +114,53 @@ def test_loop_says_what_was_and_was_not_done(monkeypatch, tmp_path, failing, not
         pipeline.run_pr_loop(tmp_path, "o/r", 1, 1)
 
     assert note in caught.value.__notes__[0]
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (GithubException(401, {"message": "Bad credentials"}, {}), "GITHUB_TOKEN"),
+        (GithubException(404, {"message": "Not Found"}, {}), "--repo and --pr"),
+        (GithubException(403, {"message": "rate limit"}, {}), "rate limit"),
+        (GithubException(500, None, {}), "could not complete"),
+        (requests.ConnectionError("dns"), "Could not reach GitHub"),
+        (RuntimeError("Refusing to run"), "Refusing to run"),
+        (ValueError("Set GITHUB_TOKEN"), "Set GITHUB_TOKEN"),
+    ],
+)
+def test_expected_failures_are_explained(monkeypatch, error, expected):
+    monkeypatch.delenv("PR_AGENT_DEBUG", raising=False)
+
+    with pytest.raises(SystemExit) as caught, cli.readable_errors():
+        raise error
+
+    assert expected in str(caught.value)
+
+
+def test_debug_mode_shows_the_original_error(monkeypatch):
+    monkeypatch.setenv("PR_AGENT_DEBUG", "1")
+
+    with pytest.raises(RuntimeError, match="details"), cli.readable_errors():
+        raise RuntimeError("details")
+
+
+@pytest.mark.parametrize("value", ["repo", "o/r/x", "https://github.com/o/r", "/r", ""])
+def test_mistyped_repository_is_rejected(monkeypatch, capsys, value):
+    monkeypatch.setattr(reviewer, "load_dotenv", lambda: None)
+    monkeypatch.setattr("sys.argv", ["reviewer", "--repo", value, "--pr", "1"])
+
+    with pytest.raises(SystemExit):
+        reviewer.main()
+
+    assert "owner/repository" in capsys.readouterr().err
+
+
+def test_blank_pr_number_setting_is_explained(monkeypatch, capsys):
+    monkeypatch.setattr(pipeline, "load_dotenv", lambda: None)
+    monkeypatch.setenv("TEST_PR_NUMBER", "")
+    monkeypatch.setattr("sys.argv", ["pipeline", "--repo", "o/r", "--path", "."])
+
+    with pytest.raises(SystemExit):
+        pipeline.main()
+
+    assert "TEST_PR_NUMBER" in capsys.readouterr().err

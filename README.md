@@ -3,7 +3,8 @@
 Reviews GitHub pull requests with an LLM, posts the findings, and can fix them with your approval. It runs from
 your machine and works with any model on OpenRouter or Ollama.
 
-It is an automation starter, not a substitute for human review. Try it on a disposable repository first.
+It is an automation starter, not a substitute for human review. Small local models miss bugs and mislabel their
+severity, so treat a pass as a helpful signal, not proof. Try it on a disposable repository first.
 
 ## How it works
 
@@ -94,11 +95,12 @@ explained in the summary:
 - Findings that were malformed, could not be verified (unless they are only `NIT`s), or pointed outside the diff.
 - Parts of a PR beyond the size limit.
 
-While a source file has a finding that stops the PR passing, findings in test files are only listed in the summary, because a test may be failing
-just because of that bug. They are not commented on or fixed until the source is.
+While a source file has a finding that stops the PR passing, findings in test files are only listed in the summary,
+because a test may be failing just because of that bug. They are not commented on or fixed until the source is.
 
-Verified findings that are not on an added line, such as a removed check, go in the summary. A line that already has
-an open comment from the same account is not commented on again.
+Verified findings that are not on an added line, such as a removed check, go in the summary. A line that
+already has an open comment from the same account is not commented on again, and a finding within three lines of one
+goes in the summary instead.
 
 The status is not a formal GitHub approval.
 
@@ -130,6 +132,11 @@ These are optional. `.env.example` lists every setting.
 | `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |
 | `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
 
+### Troubleshooting
+
+Expected problems, such as a rejected token, a missing model or a rate limit, end with a short message. Set
+`PR_AGENT_DEBUG=1` to see the full traceback instead.
+
 ### Project rules
 
 To have your team's conventions enforced, add a `.pr-agent.md` file to the root of the repository being reviewed:
@@ -152,7 +159,7 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 ## Limitations
 
-- Runs are started by hand. There is no GitHub Action or webhook.
+- Reviews are started by hand. No GitHub Action or webhook runs them for you.
 - Every review covers the whole PR, not only what changed since the last one.
 - The fixer cannot add imports, or change anything outside the function it is fixing.
 - Only github.com is supported, not GitHub Enterprise Server.
@@ -176,4 +183,6 @@ They run on every pull request, and must pass before it can be merged into `main
 | `historical_thread_resolver.py` | Resolving older review threads |
 | `repository_context.py` | Finding related Python files |
 | `finding_tracker.py` | Tracking findings between rounds |
+| `cli.py` | Checking arguments and explaining errors |
+| `config.py`, `schemas.py` | Settings, and the format of LLM responses |
 | `gh_client.py`, `git_ops.py`, `llm_client.py` | GitHub, Git and LLM access |

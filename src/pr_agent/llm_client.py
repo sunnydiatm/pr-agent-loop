@@ -3,8 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections.abc import Iterator
-from contextlib import contextmanager
 from typing import TypeVar
 
 from openai import (
@@ -72,16 +70,6 @@ def _explain_api_error(exc: APIError, provider: Provider, model: str) -> str:
             f"Details: {exc.message}"
         )
     return f"{name} could not complete the request. Details: {exc.message}"
-
-
-@contextmanager
-def readable_llm_errors() -> Iterator[None]:
-    """End a command with a short message instead of a traceback."""
-    try:
-        yield
-    except LLMServiceError as exc:
-        notes = getattr(exc, "__notes__", [])
-        raise SystemExit("\n".join(["", f"Error: {exc}", *notes])) from None
 
 
 def _client_for(provider: Provider) -> OpenAI:

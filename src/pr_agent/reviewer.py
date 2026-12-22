@@ -11,6 +11,7 @@ from typing import Any, TypeVar
 
 from dotenv import load_dotenv
 
+from .cli import readable_errors, repository_name
 from .config import _positive_int
 from .gh_client import (
     RepositoryTreeTruncatedError,
@@ -26,7 +27,7 @@ from .gh_client import (
 )
 from .git_ops import has_commit, list_python_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
-from .llm_client import generate_structured, readable_llm_errors
+from .llm_client import generate_structured
 from .schemas import (
     FindingVerificationResult,
     SEVERITIES,
@@ -54,6 +55,9 @@ DEFAULT_MAX_BATCHES = 20
 # Characters of full source given to the verifier before using excerpts.
 MAX_SOURCE_CHARS = 60_000
 EXCERPT_LINES = 60
+
+# Reviewers rarely pick exactly the same line for the same problem twice.
+NEARBY_LINES = 3
 
 # Team conventions, read from the PR's base branch.
 RULES_FILE = ".pr-agent.md"
@@ -733,7 +737,27 @@ def run_review(
             for item in inline
             if (item["path"], item["line"]) in already_open
         ]
-        inline = [item for item in inline if item not in repeated]
+        # These may be the same problem or a new one, so keep their text.
+        nearby = [
+            item
+            for item in inline
+            if item not in repeated
+            and any(
+                path == item["path"]
+                and abs(line - item["line"]) <= NEARBY_LINES
+                for path, line in already_open
+            )
+        ]
+        inline = [
+            item for item in inline if item not in repeated + nearby
+        ]
+
+        if nearby:
+            body += "\n\nClose to an open comment, so listed here instead:\n"
+            body += "\n".join(
+                f"- `{item['path']}:{item['line']}`: {item['body']}"
+                for item in nearby
+            )
 
         if repeated:
             body += (
@@ -745,7 +769,7 @@ def run_review(
             )
 
         if repeated and not (
-            inline or unplaced or incomplete or uncertain_count
+            inline or nearby or unplaced or incomplete or uncertain_count
         ):
             print("Every finding already has an open comment; not posting.")
         else:
@@ -784,7 +808,7 @@ def main() -> None:
     load_dotenv()
 
     parser = argparse.ArgumentParser(description="Review a GitHub PR")
-    parser.add_argument("--repo", required=True)
+    parser.add_argument("--repo", required=True, type=repository_name)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--model")
     parser.add_argument(
@@ -813,5 +837,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    with readable_llm_errors():
+    with readable_errors():
         main()

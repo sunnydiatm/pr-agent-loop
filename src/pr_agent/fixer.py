@@ -992,7 +992,7 @@ def _generate_valid_plan(
             + "Regenerate the complete affected files and correct "
             + "every validation error below.\n"
             + "Preserve all original content outside the exact "
-            + "statements that must change.\n"
+            + "code that must change.\n"
             + "In particular, do not change module docstrings, "
             + "comments, imports, formatting, or unrelated code.\n"
             + "\n".join(f"- {error}" for error in errors)
