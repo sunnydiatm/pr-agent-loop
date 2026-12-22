@@ -56,7 +56,6 @@ class Settings:
     fixer_model: str
     max_rounds: int
     max_threads_per_pass: int
-    trusted_review_authors: frozenset[str]
     fixer_test_command: tuple[str, ...] | None
 
     @classmethod
@@ -66,11 +65,6 @@ class Settings:
         valid = {"openrouter", "ollama"}
         if reviewer_provider not in valid or fixer_provider not in valid:
             raise ValueError("REVIEWER_PROVIDER and FIXER_PROVIDER must be openrouter or ollama")
-        authors = {
-            item.strip()
-            for item in os.getenv("TRUSTED_REVIEW_AUTHORS", "").split(",")
-            if item.strip()
-        }
         return cls(
             github_token=os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN", ""),
             openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),
@@ -83,7 +77,6 @@ class Settings:
             fixer_model=os.getenv("FIXER_MODEL", "qwen2.5-coder:7b"),
             max_rounds=_positive_int("MAX_ROUNDS", 3),
             max_threads_per_pass=_positive_int("MAX_THREADS_PER_PASS", 5),
-            trusted_review_authors=frozenset(authors),
             fixer_test_command=_command_from_env("FIXER_TEST_COMMAND"),
         )
 
