@@ -25,6 +25,7 @@ from .historical_thread_resolver import select_agent_authored_threads
 from .llm_client import generate_structured, readable_llm_errors
 from .schemas import (
     FindingVerificationResult,
+    SEVERITIES,
     LineCommentItem,
     ReviewResult,
 )
@@ -252,6 +253,16 @@ def _is_ignored(path: str, patterns: tuple[str, ...]) -> bool:
     )
 
 
+def _failing_severities() -> tuple[str, ...]:
+    """Return the severities that stop a PR from passing."""
+    lowest = os.getenv("REVIEW_FAIL_ON", "").strip().upper() or "MAJOR"
+    if lowest not in SEVERITIES:
+        raise ValueError(
+            f"REVIEW_FAIL_ON must be one of {', '.join(SEVERITIES)}"
+        )
+    return SEVERITIES[: SEVERITIES.index(lowest) + 1]
+
+
 def _skip_reason(details: dict[str, Any]) -> str | None:
     """Return why a PR in this state should not be reviewed, if any."""
     if details["state"] != "open":
@@ -360,6 +371,7 @@ def run_review(
     """Review a PR, reading files from `repo_path` if it has the PR's commit."""
 
     owner, repo_name = repo_full_name.split("/", 1)
+    failing = _failing_severities()
     details = get_pr_details(owner, repo_name, pr_number)
 
     # A dry run changes nothing on GitHub, so it may look at any PR.
@@ -500,6 +512,8 @@ def run_review(
     results: list[ReviewResult] = []
     verified: list[LineCommentItem] = []
     uncertain_count = 0
+    # Whether any unverified finding would stop the PR if it were true.
+    uncertain_blocks = False
     outside_diff = 0
 
     for number, batch in enumerate(batches, start=1):
@@ -596,11 +610,16 @@ def run_review(
                 verified.append(candidates[verdict.finding_index])
             elif verdict.verdict == "UNCERTAIN":
                 uncertain_count += 1
+                if candidates[verdict.finding_index].severity in failing:
+                    uncertain_blocks = True
+
+    blocking = [c for c in verified if c.severity in failing]
 
     # A test may fail only because of a bug elsewhere, and "fixing" it could
-    # hide that bug. While source findings remain, tests are only mentioned.
+    # hide that bug. While serious source findings remain, tests are only
+    # mentioned.
     test_findings: list[LineCommentItem] = []
-    if any(not is_test_path(comment.path) for comment in verified):
+    if any(not is_test_path(comment.path) for comment in blocking):
         test_findings = [c for c in verified if is_test_path(c.path)]
         verified = [c for c in verified if not is_test_path(c.path)]
 
@@ -640,10 +659,7 @@ def run_review(
 
     # Approval is based on verification, not the first LLM's opinion.
     result.approve = (
-        not result.comments
-        and not unplaced
-        and uncertain_count == 0
-        and not incomplete
+        not blocking and not uncertain_blocks and not incomplete
     )
 
     if unplaced:
@@ -741,7 +757,11 @@ def run_review(
 
         found = len(result.comments) + len(unplaced)
         if result.approve:
-            status = "No issues found"
+            status = (
+                f"Passed with {found} minor finding(s)"
+                if found
+                else "No issues found"
+            )
             if ignored:
                 status += f"; {len(ignored)} ignored file(s) not reviewed"
         elif found:
