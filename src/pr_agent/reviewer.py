@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import argparse
 import os
 import re
+import sys
 from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
+
+from dotenv import load_dotenv
 
 from .config import _positive_int
 from .gh_client import (
@@ -776,12 +780,10 @@ def run_review(
     return result
 
 
-if __name__ == "__main__":
-    import argparse
-    from dotenv import load_dotenv
-
+def main() -> None:
     load_dotenv()
-    parser = argparse.ArgumentParser()
+
+    parser = argparse.ArgumentParser(description="Review a GitHub PR")
     parser.add_argument("--repo", required=True)
     parser.add_argument("--pr", required=True, type=int)
     parser.add_argument("--model")
@@ -790,9 +792,26 @@ if __name__ == "__main__":
         type=Path,
         help="local clone containing the PR's commit; avoids many API calls",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the review without posting anything to GitHub",
+    )
     args = parser.parse_args()
-    with readable_llm_errors():
-        review = run_review(
-            args.repo, args.pr, args.model, repo_path=args.path
-        )
+
+    review = run_review(
+        args.repo,
+        args.pr,
+        args.model,
+        publish=not args.dry_run,
+        repo_path=args.path,
+    )
     print(review.model_dump_json(indent=2))
+
+    if args.dry_run:
+        print("Dry run: nothing was posted to GitHub.", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    with readable_llm_errors():
+        main()
