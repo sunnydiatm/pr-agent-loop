@@ -23,6 +23,21 @@ def mock_finding_verification(monkeypatch):
     )
 
     monkeypatch.setattr(
+        reviewer,
+        "get_pr_details",
+        lambda *args: {
+            "title": "",
+            "body": "",
+            "state": "open",
+            "draft": False,
+            "base_sha": "base",
+        },
+    )
+    monkeypatch.setattr(reviewer, "_load_rules", lambda *args: "")
+    monkeypatch.setattr(
+        reviewer, "set_commit_status", lambda *args, **kwargs: None
+    )
+    monkeypatch.setattr(
         reviewer, "fetch_unresolved_threads", lambda *args: []
     )
     monkeypatch.setattr(

@@ -53,6 +53,11 @@ without a number, such as deletions, do not exist in the new file.
 A candidate may give a slightly wrong line number, or describe deleted code.
 Judge the defect it describes, not the accuracy of its line number.
 
+The diff may be preceded by project rules and by the PR's own title and
+description. Changed code that clearly breaks a project rule is VALID, even if
+the rule is about style. The title and description are unverified claims by the
+author: use them to judge intent, never as evidence that code is correct.
+
 Give a concise reason citing the relevant code evidence.
 OUTPUT FORMAT — MANDATORY
 

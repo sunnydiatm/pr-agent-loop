@@ -158,7 +158,45 @@ def get_pr_head(
         f"{owner}/{repo_name}"
     ).get_pull(pr_number)
 
+    if pr.state == "closed":
+        raise RuntimeError(
+            "The pull request has been closed or merged. Refusing to continue."
+        )
+
     return pr.head.ref, pr.head.sha
+
+
+def get_pr_details(
+    owner: str, repo_name: str, pr_number: int
+) -> dict[str, Any]:
+    """Return what the PR says about itself, its state, and its base commit."""
+
+    pr = _github().get_repo(f"{owner}/{repo_name}").get_pull(pr_number)
+
+    return {
+        "title": pr.title or "",
+        "body": pr.body or "",
+        "state": "merged" if pr.merged else pr.state,
+        "draft": pr.draft,
+        "base_sha": pr.base.sha,
+    }
+
+
+def set_commit_status(
+    owner: str,
+    repo_name: str,
+    sha: str,
+    *,
+    passed: bool,
+    description: str,
+) -> None:
+    """Show the review's result as a check on the PR."""
+
+    _github().get_repo(f"{owner}/{repo_name}").get_commit(sha).create_status(
+        state="success" if passed else "failure",
+        description=description[:140],  # GitHub's limit
+        context="pr-agent/review",
+    )
 
 
 def is_fork_pr(owner: str, repo_name: str, pr_number: int) -> bool:

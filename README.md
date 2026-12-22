@@ -8,6 +8,9 @@ It supports OpenRouter and Ollama.
 - Run the loop against a local clone already checked out to the pull request branch.
 - PRs from forks are review-only.
 - A PR is only approved when all of it was reviewed. Files GitHub returns without a diff, unreadable files and unusable findings are listed in the summary and block approval.
+- The result is shown on the PR as a `pr-agent/review` status. It never counts as a formal GitHub approval.
+- Closed, merged and draft PRs are skipped.
+- Lockfiles and generated files are not reviewed. They are listed in the summary, and a PR containing nothing else is not approved.
 - Verified findings that do not fall on an added line go in the review summary instead of an inline comment. Lines that already have an open comment from this account are not commented on again.
 - The fixer refuses uncommitted changes to tracked files, detached HEADs, and `main`/`master` by default.
 - It can only change files with findings. In Python files, edits must stay within the statement containing the finding. In other files, they must stay within 20 lines of it.
@@ -30,7 +33,7 @@ cp .env.example .env
 ```
 
 Edit `.env` and set:
-- `GITHUB_TOKEN`: token with repository contents and pull-request read/write permissions.
+- `GITHUB_TOKEN`: token with repository contents, pull-request and commit-status read/write permissions.
 - `TEST_REPO_PATH`: absolute path to a local clone checked out to the PR branch.
 - `TEST_REPO_FULL_NAME`: `owner/repository`.
 - `TEST_PR_NUMBER`: PR number.
@@ -68,6 +71,12 @@ python -m pr_agent.pipeline --repo owner/repository --path /absolute/path/to/clo
 ## Configuration
 
 See `.env.example`. `REVIEWER_PROVIDER` and `FIXER_PROVIDER` can each be `openrouter` or `ollama`.
+`REVIEW_DRAFTS=true` also reviews draft PRs. `REVIEW_IGNORE` is a comma-separated list of file patterns that
+replaces the built-in ignore list, for example `*.lock,vendor/*`. Set it to an empty value to review everything.
+
+To give the reviewer your team's conventions, add a `.pr-agent.md` file to the root of the repository being
+reviewed. It is read from the PR's base branch, so changes to it apply once they are merged.
+
 Large PRs are reviewed in parts of `REVIEW_BATCH_CHARS` characters, up to `REVIEW_MAX_BATCHES` parts. Lower the
 first for local models with a small context window. Anything beyond the limit is reported as not reviewed.
 
