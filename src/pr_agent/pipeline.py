@@ -11,6 +11,7 @@ from .config import Settings
 from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
 from .gh_client import is_fork_pr
+from .llm_client import LLMServiceError, readable_llm_errors
 from .reviewer import run_review
 from .historical_thread_resolver import (
     assess_historical_threads,
@@ -44,13 +45,20 @@ def run_pr_loop(
     for round_number in range(1, max_rounds + 1):
         print(f"\n=== PR loop round {round_number}/{max_rounds} ===")
 
-        review = run_review(
-            repo_full_name,
-            pr_number,
-            reviewer_model,
-            provider=settings.reviewer_provider,
-            repo_path=repo_path,
-        )
+        try:
+            review = run_review(
+                repo_full_name,
+                pr_number,
+                reviewer_model,
+                provider=settings.reviewer_provider,
+                repo_path=repo_path,
+            )
+        except LLMServiceError as exc:
+            exc.add_note(
+                f"Round {round_number} did not finish. "
+                "No review was posted for it."
+            )
+            raise
 
         print(f"Review summary: {review.summary}")
         print(f"Findings in latest review: {len(review.comments)}")
@@ -173,18 +181,25 @@ def run_pr_loop(
         # Record the attempt before invoking the fixer.
         tracker.mark_fix_attempted(findings_to_fix, round_number)
 
-        changed_files = run_fix_pass(
-            repo_path=repo_path,
-            repo_full_name=repo_full_name,
-            pr_number=pr_number,
-            model=fixer_model,
-            max_threads_per_pass=settings.max_threads_per_pass,
-            provider=settings.fixer_provider,
-            fixer_test_command=settings.fixer_test_command,
-            findings=findings_to_fix,
-            expected_branch=review.head_branch,
-            expected_head_sha=review.head_sha,
-        )
+        try:
+            changed_files = run_fix_pass(
+                repo_path=repo_path,
+                repo_full_name=repo_full_name,
+                pr_number=pr_number,
+                model=fixer_model,
+                max_threads_per_pass=settings.max_threads_per_pass,
+                provider=settings.fixer_provider,
+                fixer_test_command=settings.fixer_test_command,
+                findings=findings_to_fix,
+                expected_branch=review.head_branch,
+                expected_head_sha=review.head_sha,
+            )
+        except LLMServiceError as exc:
+            exc.add_note(
+                "The review finished, but the fixer could not run. "
+                "No files were changed in this round."
+            )
+            raise
 
         if changed_files == 0:
             print("Fixer made no changes. Stopping to avoid an unproductive loop.")
@@ -245,4 +260,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    with readable_llm_errors():
+        main()

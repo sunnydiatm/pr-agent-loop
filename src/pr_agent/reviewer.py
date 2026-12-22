@@ -22,7 +22,7 @@ from .gh_client import (
 )
 from .git_ops import has_commit, list_python_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
-from .llm_client import generate_structured
+from .llm_client import generate_structured, readable_llm_errors
 from .schemas import (
     FindingVerificationResult,
     LineCommentItem,
@@ -755,5 +755,8 @@ if __name__ == "__main__":
         help="local clone containing the PR's commit; avoids many API calls",
     )
     args = parser.parse_args()
-    review = run_review(args.repo, args.pr, args.model, repo_path=args.path)
+    with readable_llm_errors():
+        review = run_review(
+            args.repo, args.pr, args.model, repo_path=args.path
+        )
     print(review.model_dump_json(indent=2))
