@@ -37,6 +37,11 @@ def status_error(status, message="provider message"):
         ("openrouter", status_error(401), "OPENROUTER_API_KEY"),
         ("openrouter", status_error(402), "credits"),
         ("openrouter", status_error(404), "could not find the model some-model"),
+        ("groq", status_error(401), "GROQ_API_KEY"),
+        ("groq", status_error(404), "Groq could not find the model some-model"),
+        ("groq", status_error(413), "REVIEW_BATCH_CHARS"),
+        ("groq", status_error(429), "Groq's rate limit"),
+        ("groq", openai.APIConnectionError(request=REQUEST), "GROQ_BASE_URL"),
         ("ollama", status_error(404), "ollama pull some-model"),
         ("ollama", openai.APIConnectionError(request=REQUEST), "ollama serve"),
         ("openrouter", openai.APIConnectionError(request=REQUEST), "internet"),
@@ -59,6 +64,31 @@ def test_provider_errors_are_explained(monkeypatch, provider, error, expected):
             user_prompt="u",
             schema=ReviewResult,
         )
+
+
+def test_json_rejected_by_groq_is_asked_for_again(monkeypatch):
+    rejected = status_error(400, "Failed to validate JSON")
+    rejected.code = "json_validate_failed"
+    message = SimpleNamespace(content='{"summary": "s", "comments": []}')
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    create = Mock(side_effect=[rejected, reply])
+    client = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    monkeypatch.setattr(llm_client, "_client_for", lambda _: client)
+
+    result = reviewer._with_retry(
+        lambda: llm_client.generate_structured(
+            provider="groq",
+            model="m",
+            system_prompt="s",
+            user_prompt="u",
+            schema=ReviewResult,
+        )
+    )
+
+    assert result.summary == "s"
+    assert create.call_count == 2
 
 
 def test_provider_errors_are_not_retried():

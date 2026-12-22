@@ -28,7 +28,7 @@ def test_settings_reject_invalid_reviewer_provider(
 ):
     monkeypatch.setenv("REVIEWER_PROVIDER", provider)
 
-    with pytest.raises(ValueError, match="must be openrouter or ollama"):
+    with pytest.raises(ValueError, match="must be openrouter, groq or ollama"):
         Settings.from_env()
 
 
@@ -42,7 +42,7 @@ def test_settings_reject_invalid_fixer_provider(
 ):
     monkeypatch.setenv("FIXER_PROVIDER", provider)
 
-    with pytest.raises(ValueError, match="must be openrouter or ollama"):
+    with pytest.raises(ValueError, match="must be openrouter, groq or ollama"):
         Settings.from_env()
 
 
@@ -136,3 +136,19 @@ def test_settings_rejects_invalid_fixer_test_command(monkeypatch, value):
 
     with pytest.raises(ValueError, match="FIXER_TEST_COMMAND"):
         Settings.from_env()
+
+
+@pytest.mark.parametrize("role", ["REVIEWER", "FIXER"])
+def test_groq_needs_only_its_own_key(monkeypatch, role):
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    monkeypatch.setenv("REVIEWER_PROVIDER", "ollama")
+    monkeypatch.setenv("FIXER_PROVIDER", "ollama")
+    monkeypatch.setenv(f"{role}_PROVIDER", "groq")
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        Settings.from_env().validate_for_runtime()
+
+    monkeypatch.setenv("GROQ_API_KEY", "test-key")
+    Settings.from_env().validate_for_runtime()

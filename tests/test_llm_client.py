@@ -43,6 +43,26 @@ def test_client_for_openrouter_requires_api_key(monkeypatch):
         llm_client._client_for("openrouter")
 
 
+def test_client_for_groq(monkeypatch):
+    captured = {}
+    monkeypatch.setenv("GROQ_API_KEY", "groq-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-key")
+    monkeypatch.delenv("GROQ_BASE_URL", raising=False)
+    monkeypatch.setattr(llm_client, "OpenAI", lambda **kwargs: captured.update(kwargs))
+
+    llm_client._client_for("groq")
+
+    assert captured["api_key"] == "groq-key"
+    assert captured["base_url"] == "https://api.groq.com/openai/v1"
+
+
+def test_client_for_groq_requires_api_key(monkeypatch):
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        llm_client._client_for("groq")
+
+
 def test_client_for_ollama(monkeypatch):
     captured = {}
 
