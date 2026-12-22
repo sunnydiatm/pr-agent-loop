@@ -468,22 +468,31 @@ def _finding_ranges(
     lines: list[str],
     finding_lines: list[int],
 ) -> tuple[list[tuple[int, int]], list[str]]:
-    """Return the line range each finding allows to change, and any errors."""
+    """Return the line range each finding allows to change, and any errors.
+
+    That is the innermost function containing the finding, because reviewers
+    often comment a line or two away from the code that must change. Outside
+    functions it is the smallest statement.
+    """
 
     statements = []
+    functions = []
 
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
             decorators = getattr(node, "decorator_list", [])
             start = min([node.lineno, *(item.lineno for item in decorators)])
             statements.append((start, node.end_lineno))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.append((start, node.end_lineno))
 
     ranges = []
     errors = []
 
     for line in finding_lines:
-        # Select the smallest statement containing the finding.
         containing = [
+            (start, end) for start, end in functions if start <= line <= end
+        ] or [
             (start, end) for start, end in statements if start <= line <= end
         ]
 
@@ -592,7 +601,7 @@ def _reconstruct_scoped_plan(
 ) -> tuple[FixResult, list[str]]:
     """
     Keep generated Python edits only when they fall inside the
-    smallest AST statement containing a review finding.
+    function, or module-level statement, containing a review finding.
     Restore all other lines from the original file, but reject the plan
     if a discarded edit changed behaviour: the kept edits may rely on it.
     """
@@ -719,9 +728,9 @@ def _reconstruct_scoped_plan(
                 errors.append(
                     f"{patch.path}: code changes near original line(s) "
                     f"{', '.join(map(str, dropped_lines))} are outside the "
-                    "statement containing the finding, and the fix may not "
-                    "work without them. Fix the finding within its own "
-                    "statement, without new imports or helpers"
+                    "function or statement containing the finding, and the "
+                    "fix may not work without them. Fix the finding within "
+                    "it, without new imports or helpers"
                 )
                 continue
 
@@ -749,8 +758,8 @@ def _change_scope_errors(
     findings: list[LineCommentItem],
 ) -> list[str]:
     """
-    Reject Python patches that modify lines outside the smallest
-    AST statement containing a latest-review finding.
+    Reject Python patches that modify lines outside the function, or
+    module-level statement, containing a latest-review finding.
     """
 
     findings_by_path: dict[str, list[int]] = {}
@@ -825,7 +834,7 @@ def _change_scope_errors(
             if not in_scope:
                 errors.append(
                     f"{patch.path}: change at original line {i1 + 1} "
-                    "is outside the statement containing the "
+                    "is outside the function or statement containing the "
                     "latest review finding"
                 )
 

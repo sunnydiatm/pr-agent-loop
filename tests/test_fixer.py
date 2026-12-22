@@ -1582,7 +1582,7 @@ def test_change_scope_rejects_module_docstring_change(tmp_path, finding):
         [relevant_finding],
     )
 
-    assert any("outside the statement" in error for error in errors)
+    assert any("outside the function or statement" in error for error in errors)
 
 
 def test_change_scope_allows_change_to_finding_statement(tmp_path):
@@ -1790,7 +1790,7 @@ def test_change_scope_allows_guard_clause_before_finding(
     assert errors == []
 
 
-def test_change_scope_rejects_unrelated_insertion_before_unchanged_finding(
+def test_change_scope_rejects_insertion_in_another_function(
     tmp_path,
 ):
     target = tmp_path / "example.py"
@@ -1798,12 +1798,18 @@ def test_change_scope_rejects_unrelated_insertion_before_unchanged_finding(
     original = (
         "def greet(name):\n"
         "    return name\n"
+        "\n"
+        "def other():\n"
+        "    return 1\n"
     )
 
     updated = (
         "def greet(name):\n"
-        "    print('unrelated')\n"
         "    return name\n"
+        "\n"
+        "def other():\n"
+        "    print('unrelated')\n"
+        "    return 1\n"
     )
 
     target.write_text(original, encoding="utf-8")
@@ -1828,24 +1834,24 @@ def test_change_scope_rejects_unrelated_insertion_before_unchanged_finding(
     )
 
     assert any(
-        "outside the statement" in error
+        "outside the function or statement" in error
         for error in errors
     )
 
-def test_change_scope_rejects_guard_with_extra_side_effect(tmp_path):
+def test_change_scope_rejects_module_level_guard_with_extra_side_effect(tmp_path):
     target = tmp_path / "example.py"
 
     original = (
-        "def greet(name):\n"
-        "    return name\n"
+        "name = load()\n"
+        "send(name)\n"
     )
 
     updated = (
-        "def greet(name):\n"
-        "    if not name:\n"
-        "        print('unexpected side effect')\n"
-        "        return 'Hello, there'\n"
-        "    return name\n"
+        "name = load()\n"
+        "if not name:\n"
+        "    print('unexpected side effect')\n"
+        "    raise SystemExit\n"
+        "send(name)\n"
     )
 
     target.write_text(original, encoding="utf-8")
@@ -1870,7 +1876,7 @@ def test_change_scope_rejects_guard_with_extra_side_effect(tmp_path):
     )
 
     assert any(
-        "outside the statement" in error
+        "outside the function or statement" in error
         for error in errors
     )
 

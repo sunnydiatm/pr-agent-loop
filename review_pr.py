@@ -3,6 +3,7 @@ import json
 from dotenv import load_dotenv
 
 from src.pr_agent.config import Settings
+from src.pr_agent.llm_client import readable_llm_errors
 from src.pr_agent.reviewer import run_review
 
 
@@ -57,4 +58,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    with readable_llm_errors():
+        main()

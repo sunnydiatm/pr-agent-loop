@@ -22,7 +22,7 @@ from .gh_client import (
 )
 from .git_ops import has_commit, list_python_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
-from .llm_client import generate_structured
+from .llm_client import generate_structured, readable_llm_errors
 from .schemas import (
     FindingVerificationResult,
     LineCommentItem,
@@ -34,6 +34,7 @@ from .repository_context import (
     MAX_CONTEXT_CHARS,
     build_repository_context,
     format_repository_context,
+    is_test_path,
 )
 
 T = TypeVar("T")
@@ -596,6 +597,13 @@ def run_review(
             elif verdict.verdict == "UNCERTAIN":
                 uncertain_count += 1
 
+    # A test may fail only because of a bug elsewhere, and "fixing" it could
+    # hide that bug. While source findings remain, tests are only mentioned.
+    test_findings: list[LineCommentItem] = []
+    if any(not is_test_path(comment.path) for comment in verified):
+        test_findings = [c for c in verified if is_test_path(c.path)]
+        verified = [c for c in verified if not is_test_path(c.path)]
+
     result = results[0]
     result.summary = "\n\n".join(part.summary for part in results)
     result.comments = [
@@ -652,6 +660,14 @@ def run_review(
         result.summary += (
             f"\n\n{uncertain_count} finding(s) could not be independently "
             "verified. Manual review is recommended."
+        )
+
+    if test_findings:
+        result.summary += (
+            "\n\nIn test files, to recheck once the findings above are fixed:\n"
+            + "\n".join(
+                f"- `{c.path}:{c.line}`: {c.body}" for c in test_findings
+            )
         )
 
     if incomplete:
@@ -755,5 +771,8 @@ if __name__ == "__main__":
         help="local clone containing the PR's commit; avoids many API calls",
     )
     args = parser.parse_args()
-    review = run_review(args.repo, args.pr, args.model, repo_path=args.path)
+    with readable_llm_errors():
+        review = run_review(
+            args.repo, args.pr, args.model, repo_path=args.path
+        )
     print(review.model_dump_json(indent=2))

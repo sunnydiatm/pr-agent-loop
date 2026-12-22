@@ -16,6 +16,7 @@ from src.pr_agent import (
     pipeline,
     reviewer,
 )
+from src.pr_agent.repository_context import is_test_path
 from src.pr_agent.schemas import (
     FindingVerificationResult,
     FixResult,
@@ -79,7 +80,13 @@ def review(monkeypatch):
             run.verified_against.append(kwargs["diff"])
             return FindingVerificationResult(
                 verdicts=[
-                    {"finding_index": i, "verdict": verdict, "reason": "r"}
+                    {
+                        "finding_index": i,
+                        "verdict": (
+                            verdict if isinstance(verdict, str) else verdict[i]
+                        ),
+                        "reason": "r",
+                    }
                     for i in range(len(kwargs["candidates"]))
                 ]
             )
@@ -955,3 +962,113 @@ def test_rules_come_from_the_base_commit_in_the_clone(tmp_path):
     git(tmp_path, "commit", "-am", "PR")
 
     assert reviewer._load_rules("o", "r", base, tmp_path) == "base rules"
+
+
+# Findings commented a line or two away from the bug
+
+NEAR_MISS = (
+    "def clean(name):\n"
+    "    if not isinstance(name, str):\n"
+    "        return ''\n"
+    "    return name\n"
+    "\n"
+    "def other(name):\n"
+    "    return name\n"
+)
+
+
+def test_fix_may_change_another_line_of_the_same_function(fix):
+    fixed = NEAR_MISS.replace("return name\n", "return name.strip()\n", 1)
+
+    assert fix(NEAR_MISS, fixed, line=2) == 1
+    assert (fix.repo / "a.py").read_text() == fixed
+
+
+def test_fix_may_not_change_another_function(fix):
+    both = NEAR_MISS.replace("return name\n", "return name.strip()\n")
+
+    assert fix(NEAR_MISS, both, both, both, line=2) == 0
+    assert (fix.repo / "a.py").read_text() == NEAR_MISS
+
+
+def test_scope_is_the_method_not_the_whole_class(fix):
+    original = (
+        "class A:\n"
+        "    def one(self):\n"
+        "        return 1\n"
+        "\n"
+        "    def two(self):\n"
+        "        return 2\n"
+    )
+    wrong = original.replace("return 2", "return 3")
+
+    assert fix(original, wrong, wrong, wrong, line=3) == 0
+
+
+# Findings in test files
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("tests/helpers.py", True),
+        ("src/test_name.py", True),
+        ("pkg/name_test.go", True),
+        ("web/app.test.ts", True),
+        ("spec/user_spec.rb", True),
+        ("conftest.py", True),
+        ("src/name.py", False),
+        ("src/latest.py", False),
+        ("src/testing_tools.py", False),
+        ("src/contest.py", False),
+    ],
+)
+def test_test_files_are_recognised(path, expected):
+    assert is_test_path(path) is expected
+
+
+MIXED = [changed("src/name.js"), changed("tests/name.js")]
+
+
+def test_test_findings_only_go_in_the_summary_beside_a_source_bug(review):
+    result = review(
+        MIXED,
+        [[finding("tests/name.js", body="test fails"), finding("src/name.js")]],
+        publish=True,
+    )
+
+    assert [c.path for c in result.comments] == ["src/name.js"]
+    body, inline = review.posted[0][3:5]
+    assert [item["path"] for item in inline] == ["src/name.js"]
+    assert "`tests/name.js:1`: test fails" in body
+    assert result.approve is False
+
+
+def test_source_bug_without_an_added_line_still_protects_tests(review):
+    result = review(
+        MIXED, [[finding("src/name.js", 9), finding("tests/name.js")]]
+    )
+
+    assert result.comments == []
+    assert result.approve is False
+
+
+def test_wrong_test_is_reported_when_the_source_is_fine(review):
+    result = review(MIXED, [[finding("tests/name.js")]])
+
+    assert [c.path for c in result.comments] == ["tests/name.js"]
+    assert result.approve is False
+
+
+def test_loop_only_promises_a_next_round_when_there_is_one(loop, capsys):
+    many = [LineCommentItem(**finding(body=f"bug {i}")) for i in range(6)]
+
+    loop([many])
+    output = capsys.readouterr().out
+    assert "next round" not in output
+    assert "1 deferred to a later run" in output
+
+    loop([many, many[5:]])
+    output = capsys.readouterr().out
+    assert output.count("A new review will run next round.") == 1
+    assert "1 deferred to the next round" in output

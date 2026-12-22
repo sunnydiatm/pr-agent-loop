@@ -18,6 +18,22 @@ def _is_python_file(path: str) -> bool:
     return path.endswith(".py") and not path.startswith(".")
 
 
+def is_test_path(path: str) -> bool:
+    """Return whether a file, in any common language, holds tests."""
+    parts = PurePosixPath(path.lower()).parts
+    name = parts[-1]
+    stem = name.split(".", 1)[0]
+
+    return (
+        any(part in {"test", "tests", "__tests__", "spec"} for part in parts[:-1])
+        or name == "conftest.py"
+        or stem.startswith("test_")
+        or stem.endswith(("_test", "_spec"))
+        or ".test." in name
+        or ".spec." in name
+    )
+
+
 def _test_paths(source_path: str) -> list[str]:
     path = PurePosixPath(source_path)
 
