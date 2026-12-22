@@ -166,6 +166,8 @@ python -m pytest
 
 The tests replace GitHub and the LLM with fakes, so they need no keys or network.
 
+They run on every pull request, and must pass before it can be merged into `main`.
+
 | Module in `src/pr_agent` | Role |
 |---|---|
 | `pipeline.py` | The review and fix loop |
