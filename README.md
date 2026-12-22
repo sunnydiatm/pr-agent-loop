@@ -63,6 +63,9 @@ python -m pr_agent.reviewer --repo owner/repository --pr 123 --path /path/to/clo
 This posts the review to the PR and never changes code. `--path` is optional: if that clone contains the PR's latest
 commit, files are read from it instead of through what can be hundreds of GitHub API calls.
 
+Add `--dry-run` to print the review without posting comments or a status. It also works on draft, closed and merged
+PRs. The code is still sent to the LLM.
+
 ### Review and fix
 
 Check out the PR branch in a local clone, with its latest commit and no uncommitted changes to tracked files. Then:
@@ -78,11 +81,6 @@ python -m pr_agent.pipeline --repo owner/repository --pr 123 --path /path/to/clo
 | `--reviewer-model`, `--fixer-model` | `REVIEWER_MODEL`, `FIXER_MODEL` |
 
 All tests must pass for a fix to be committed, so tests that already fail will block it unless the fix repairs them.
-
-### Dry run
-
-`review_pr.py` prints a review without posting anything. Edit the repository and PR number in the file, then run
-`python review_pr.py`. The code is still sent to the LLM.
 
 ## What passes
 

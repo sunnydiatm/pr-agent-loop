@@ -1212,3 +1212,24 @@ def test_older_comments_are_listed_once_and_briefly(monkeypatch):
     assert "a.py:3" in text and "because" in text
     assert max(map(len, text.splitlines())) < 200
     assert "all 1" in prompts[0]
+
+
+# Reviewer command
+
+
+@pytest.mark.parametrize(("flags", "publish"), [([], True), (["--dry-run"], False)])
+def test_dry_run_flag_controls_publishing(monkeypatch, capsys, flags, publish):
+    run = Mock(return_value=ReviewResult(summary="s", approve=True))
+    monkeypatch.setattr(reviewer, "run_review", run)
+    monkeypatch.setattr(reviewer, "load_dotenv", lambda: None)
+    monkeypatch.setattr(
+        sys, "argv", ["reviewer", "--repo", "o/r", "--pr", "7", *flags]
+    )
+
+    reviewer.main()
+
+    assert run.call_args.args[:2] == ("o/r", 7)
+    assert run.call_args.kwargs["publish"] is publish
+    captured = capsys.readouterr()
+    assert ReviewResult.model_validate_json(captured.out).summary == "s"
+    assert ("nothing was posted" in captured.err) is not publish
