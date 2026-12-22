@@ -95,6 +95,9 @@ are explained in the summary:
 - Findings that could not be verified, were malformed, or pointed outside the diff.
 - Parts of a PR beyond the size limit.
 
+While a source file has a finding, findings in test files are only listed in the summary, because a test may be failing
+just because of that bug. They are not commented on or fixed until the source is.
+
 Verified findings that are not on an added line, such as a removed check, go in the summary. A line that already has
 an open comment from the same account is not commented on again.
 
@@ -104,7 +107,7 @@ The status is not a formal GitHub approval.
 
 | Pull request | Review | Fix |
 |---|---|---|
-| Python | With related files | Within the statement that has the finding |
+| Python | With related files | Within the function that has the finding |
 | Other languages and text files | Diff, and the full file when verifying | Within 20 lines of the finding |
 | From a fork | Yes | No |
 | Draft | Only with `REVIEW_DRAFTS=true` | Same |
@@ -151,7 +154,7 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 - Runs are started by hand. There is no GitHub Action or webhook.
 - Every review covers the whole PR, not only what changed since the last one.
-- The fixer cannot add imports or helpers outside the statement it is fixing.
+- The fixer cannot add imports, or change anything outside the function it is fixing.
 - Only github.com is supported, not GitHub Enterprise Server.
 - Do not run two loops on the same clone at once.
 
