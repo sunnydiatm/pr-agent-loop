@@ -86,16 +86,17 @@ All tests must pass for a fix to be committed, so tests that already fail will b
 
 ## What passes
 
-A PR passes only if all of it was reviewed and no findings remain, including `NIT`s. These also stop it passing, and
-are explained in the summary:
+A PR passes if all of it was reviewed and no `CRITICAL` or `MAJOR` findings remain. `NIT`s are still posted, but do not
+stop it passing or get fixed on their own. Set `REVIEW_FAIL_ON` to change this. These also stop a PR passing, and are
+explained in the summary:
 
 - Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python
   files are fine.
 - Changed files that could not be read as text.
-- Findings that could not be verified, were malformed, or pointed outside the diff.
+- Findings that were malformed, could not be verified (unless they are only `NIT`s), or pointed outside the diff.
 - Parts of a PR beyond the size limit.
 
-While a source file has a finding, findings in test files are only listed in the summary, because a test may be failing
+While a source file has a finding that stops the PR passing, findings in test files are only listed in the summary, because a test may be failing
 just because of that bug. They are not commented on or fixed until the source is.
 
 Verified findings that are not on an added line, such as a removed check, go in the summary. A line that already has
@@ -124,7 +125,8 @@ These are optional. `.env.example` lists every setting.
 | Setting | Default | Purpose |
 |---|---|---|
 | `MAX_ROUNDS` | 3 | Review and fix rounds |
-| `MAX_THREADS_PER_PASS` | 5 | Findings fixed per round. The rest wait for the next round |
+| `MAX_THREADS_PER_PASS` | 5 | Findings fixed per round, most serious first. The rest wait for the next round |
+| `REVIEW_FAIL_ON` | `MAJOR` | Lowest severity that stops a PR passing: `CRITICAL`, `MAJOR` or `NIT` |
 | `REVIEW_DRAFTS` | `false` | Review draft PRs |
 | `REVIEW_IGNORE` | Lockfiles and generated files | Comma-separated patterns, such as `*.lock,vendor/*`. Replaces the default list; an empty value reviews everything |
 | `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |

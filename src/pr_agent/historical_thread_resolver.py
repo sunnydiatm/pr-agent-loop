@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import textwrap
 from typing import Any
 
 from .gh_client import (
@@ -94,6 +95,18 @@ def select_agent_authored_threads(
         selected.append(dict(thread))
 
     return selected
+
+
+def shorten(text: str, limit: int = 160) -> str:
+    """Fit text on one line, cutting it at a word."""
+    return textwrap.shorten(text, width=limit, placeholder=" ...")
+
+
+def describe_thread(thread: dict[str, Any]) -> str:
+    """Summarise a review thread as its location and finding."""
+    line = thread.get("line")
+    location = f"{thread['path']}:{line}" if line else thread["path"]
+    return f"{location}  {shorten(thread['comments']['nodes'][0]['body'])}"
 
 
 def _batch_threads(
@@ -428,20 +441,17 @@ def resolve_verified_threads(
         output_fn("No verified FIXED historical threads to resolve.")
         return []
 
-    output_fn("\nHistorical review threads verified as FIXED:")
+    output_fn(f"\nOlder comments that look fixed ({len(fixed_items)}):")
 
-    for item in fixed_items:
-        thread = item["thread"]
-        output_fn(f"\nThread: {thread['id']}")
-        output_fn(f"File: {thread['path']}")
-        output_fn(f"Original finding: {item['original_comment']}")
-        output_fn(f"Verification: {item['reason']}")
+    for number, item in enumerate(fixed_items, start=1):
+        output_fn(f"  {number}. {describe_thread(item['thread'])}")
+        output_fn(f"      Why: {shorten(item['reason'])}")
 
-    output_fn(f"\nPR head: {head_branch} ({head_sha})")
+    output_fn(f"\nChecked at {head_branch} ({head_sha[:7]}).")
 
     try:
         response = input_fn(
-            "\nType YES to resolve these GitHub review threads: "
+            f"Type YES to resolve all {len(fixed_items)} on GitHub: "
         )
     except EOFError:
         response = ""
@@ -523,7 +533,8 @@ def resolve_verified_threads(
             )
 
         resolved_ids.append(thread_id)
-        output_fn(f"Resolved historical thread: {thread_id}")
+
+    output_fn(f"Resolved {len(resolved_ids)} older comment(s).")
 
     return resolved_ids
 

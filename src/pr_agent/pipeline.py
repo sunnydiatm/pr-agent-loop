@@ -13,9 +13,12 @@ from .fixer import run_fix_pass
 from .gh_client import is_fork_pr
 from .llm_client import LLMServiceError, readable_llm_errors
 from .reviewer import run_review
+from .schemas import SEVERITIES
 from .historical_thread_resolver import (
     assess_historical_threads,
+    describe_thread,
     resolve_verified_threads,
+    shorten,
 )
 
 
@@ -78,7 +81,7 @@ def run_pr_loop(
                 "finding(s) as fixed."
             )
 
-        if not review.comments:
+        if review.approve or not review.comments:
             if not review.approve:
                 print(
                     "Review is not approved: see the summary above for "
@@ -86,7 +89,13 @@ def run_pr_loop(
                 )
                 return
 
-            print("Latest review has no actionable findings. Stopping.")
+            if review.comments:
+                print(
+                    f"The review passed. {len(review.comments)} minor "
+                    "finding(s) left as comments. Stopping."
+                )
+            else:
+                print("Latest review has no actionable findings. Stopping.")
 
             historical_assessment = assess_historical_threads(
                 owner=repo_full_name.split("/")[0],
@@ -101,16 +110,19 @@ def run_pr_loop(
             if not historical_items:
                 print("No eligible historical review threads found.")
             else:
-                print("\nHistorical review thread assessment:")
-
-                for item in historical_items:
-                    thread = item["thread"]
+                # Fixed threads are listed once, when asking to resolve them.
+                still_open = [
+                    item
+                    for item in historical_items
+                    if item["verdict"] != "FIXED"
+                ]
+                if still_open:
+                    print("\nOlder comments that stay open:")
+                for item in still_open:
                     print(
-                        f"\n[{item['verdict']}] "
-                        f"{thread.get('path', 'unknown')}"
+                        f"  [{item['verdict']}] {describe_thread(item['thread'])}"
+                        f"\n      Why: {shorten(item['reason'])}"
                     )
-                    print(f"Finding: {thread['comments']['nodes'][0]['body']}")
-                    print(f"Reason: {item['reason']}")
 
                 resolve_verified_threads(
                     owner=repo_full_name.split("/")[0],
@@ -164,6 +176,9 @@ def run_pr_loop(
             return
 
         print(f"New findings eligible for fixing: {len(findings_to_fix)}")
+
+        # Fix the most serious findings first.
+        findings_to_fix.sort(key=lambda item: SEVERITIES.index(item.severity))
 
         # Mark only what the fixer will receive as attempted. The rest stay
         # eligible for the next round.

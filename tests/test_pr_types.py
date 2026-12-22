@@ -1072,3 +1072,143 @@ def test_loop_only_promises_a_next_round_when_there_is_one(loop, capsys):
     output = capsys.readouterr().out
     assert output.count("A new review will run next round.") == 1
     assert "1 deferred to the next round" in output
+
+
+# Severity controls
+
+
+@pytest.mark.parametrize(
+    ("severity", "fail_on", "passes"),
+    [
+        ("NIT", None, True),
+        ("MAJOR", None, False),
+        ("CRITICAL", None, False),
+        ("NIT", "nit", False),
+        ("MAJOR", "CRITICAL", True),
+        ("CRITICAL", "CRITICAL", False),
+    ],
+)
+@pytest.mark.parametrize("line", [1, 9], ids=["inline", "in-summary"])
+@pytest.mark.parametrize("verdict", ["VALID", "UNCERTAIN"])
+def test_only_serious_findings_fail_a_pr(
+    review, monkeypatch, severity, fail_on, passes, line, verdict
+):
+    if fail_on:
+        monkeypatch.setenv("REVIEW_FAIL_ON", fail_on)
+
+    result = review(
+        [changed("a.js")],
+        [[finding("a.js", line, severity=severity)]],
+        verdict=verdict,
+    )
+
+    assert result.approve is passes
+
+
+def test_nits_are_posted_on_a_passing_pr(review):
+    review([changed("a.js")], [[finding("a.js", severity="NIT")]], publish=True)
+
+    assert len(review.posted[0][4]) == 1
+    assert review.statuses == [
+        {"passed": True, "description": "Passed with 1 minor finding(s)"}
+    ]
+
+
+def test_nit_does_not_hide_a_serious_test_finding(review):
+    result = review(
+        MIXED,
+        [[finding("src/name.js", severity="NIT"), finding("tests/name.js")]],
+    )
+
+    assert result.approve is False
+    assert len(result.comments) == 2
+
+
+def test_nits_do_not_excuse_an_incomplete_review(review):
+    files = [changed("a.js"), changed("big.js", "")]
+
+    assert not review(files, [[finding("a.js", severity="NIT")]]).approve
+
+
+def test_unknown_fail_on_is_rejected_before_reviewing(review, monkeypatch):
+    monkeypatch.setenv("REVIEW_FAIL_ON", "HIGH")
+
+    with pytest.raises(ValueError, match="REVIEW_FAIL_ON"):
+        review([changed("a.js")])
+
+    assert review.prompts == []
+
+
+def test_most_serious_findings_are_fixed_first(loop):
+    severities = ["NIT", "MAJOR", "NIT", "CRITICAL", "MAJOR", "MAJOR", "NIT"]
+    findings = [
+        LineCommentItem(**finding(body=f"bug {i}", severity=severity))
+        for i, severity in enumerate(severities)
+    ]
+
+    fix = loop([findings])
+
+    sent = fix.call_args.kwargs["findings"]
+    assert [item.body for item in sent] == [
+        "bug 3",
+        "bug 1",
+        "bug 4",
+        "bug 5",
+        "bug 0",
+    ]
+
+
+def test_loop_stops_without_fixing_when_only_nits_remain(loop, monkeypatch, capsys):
+    monkeypatch.setattr(
+        pipeline, "assess_historical_threads", lambda **k: {"assessments": []}
+    )
+    result = ReviewResult(
+        summary="s", approve=True, comments=[finding(severity="NIT")]
+    )
+    fix = Mock()
+    settings = SimpleNamespace(
+        validate_for_runtime=lambda: None,
+        reviewer_provider="ollama",
+        reviewer_model="m",
+        fixer_test_command=("true",),
+    )
+    monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(pipeline, "run_review", lambda *a, **k: result)
+    monkeypatch.setattr(pipeline, "run_fix_pass", fix)
+
+    pipeline.run_pr_loop(None, "o/r", 1, 1)
+
+    fix.assert_not_called()
+    assert "1 minor finding(s) left as comments" in capsys.readouterr().out
+
+
+# Older comments are listed briefly
+
+
+def test_older_comments_are_listed_once_and_briefly(monkeypatch):
+    h = historical_thread_resolver
+    monkeypatch.setattr(h, "get_authenticated_user_login", lambda: "agent")
+    thread = open_thread("a.py", 3)
+    thread["comments"]["nodes"][0]["body"] = "**[MAJOR]** start " + "word " * 200
+    output, prompts = [], []
+
+    h.resolve_verified_threads(
+        "o",
+        "r",
+        1,
+        {
+            "head_branch": "b",
+            "head_sha": "1234567890",
+            "assessments": [
+                {"thread": thread, "verdict": "FIXED", "reason": "because\n" * 90}
+            ],
+        },
+        input_fn=lambda prompt: prompts.append(prompt) or "no",
+        output_fn=output.append,
+    )
+
+    text = "\n".join(output)
+    assert text.count("**[MAJOR]** start") == 1
+    assert "a.py:3" in text and "because" in text
+    assert max(map(len, text.splitlines())) < 200
+    assert "all 1" in prompts[0]

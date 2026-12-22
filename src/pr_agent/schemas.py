@@ -20,6 +20,10 @@ _SEVERITY_ALIASES = {
 }
 
 
+# Most serious first.
+SEVERITIES = ("CRITICAL", "MAJOR", "NIT")
+
+
 class LineCommentItem(BaseModel):
     path: str = Field(min_length=1, description="Repository-relative path")
     line: int = Field(ge=1, description="Line number on the RIGHT/new side of the diff")
