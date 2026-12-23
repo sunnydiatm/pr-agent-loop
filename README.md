@@ -196,3 +196,6 @@ They run on every pull request, and must pass before it can be merged into `main
 | `cli.py` | Checking arguments and explaining errors |
 | `config.py`, `schemas.py` | Settings, and the format of LLM responses |
 | `gh_client.py`, `git_ops.py`, `llm_client.py` | GitHub, Git and LLM access |
+
+For more detail, see [architecture](docs/architecture.md), [decisions](docs/decisions.md),
+[development](docs/development.md) and the [plan](docs/plan.md). `CLAUDE.md` guides AI coding agents.
