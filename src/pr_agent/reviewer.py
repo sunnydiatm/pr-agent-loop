@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import sys
+from collections import Counter
 from collections.abc import Callable
 from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
@@ -269,6 +270,22 @@ def _failing_severities() -> tuple[str, ...]:
             f"REVIEW_FAIL_ON must be one of {', '.join(SEVERITIES)}"
         )
     return SEVERITIES[: SEVERITIES.index(lowest) + 1]
+
+
+def _outcome(approve: bool, findings: list[LineCommentItem]) -> str:
+    """Describe the final result in one line, from the verified findings."""
+    count = len(findings)
+    if approve:
+        if not findings:
+            return "No issues found"
+        return f"Passed with {count} minor finding{'s' if count > 1 else ''}"
+    if not findings:
+        return "Not fully verified; needs a human review"
+    totals = Counter(item.severity for item in findings)
+    severities = ", ".join(
+        f"{totals[name]} {name.lower()}" for name in SEVERITIES if totals[name]
+    )
+    return f"{count} issue{'s' if count > 1 else ''} found: {severities}"
 
 
 def _skip_reason(details: dict[str, Any]) -> str | None:
@@ -632,7 +649,6 @@ def run_review(
         verified = [c for c in verified if not is_test_path(c.path)]
 
     result = results[0]
-    result.summary = "\n\n".join(part.summary for part in results)
     result.comments = [
         comment
         for comment in verified
@@ -669,6 +685,11 @@ def run_review(
     result.approve = (
         not blocking and not uncertain_blocks and not incomplete
     )
+
+    # The LLM's own summary is not used: it is written before its findings are
+    # verified, so it can describe problems that were then rejected.
+    outcome = _outcome(result.approve, result.comments + unplaced)
+    result.summary = f"{outcome}."
 
     if unplaced:
         result.summary += (
@@ -783,19 +804,9 @@ def run_review(
                 commit_id=head_sha,
             )
 
-        found = len(result.comments) + len(unplaced)
-        if result.approve:
-            status = (
-                f"Passed with {found} minor finding(s)"
-                if found
-                else "No issues found"
-            )
-            if ignored:
-                status += f"; {len(ignored)} ignored file(s) not reviewed"
-        elif found:
-            status = f"{found} issue(s) found"
-        else:
-            status = "Not fully verified; needs a human review"
+        status = outcome
+        if result.approve and ignored:
+            status += f"; {len(ignored)} ignored file(s) not reviewed"
         _publish_status(owner, repo_name, head_sha, result.approve, status)
 
     result._head_branch = head_branch

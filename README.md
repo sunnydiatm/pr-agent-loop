@@ -13,7 +13,8 @@ severity, so treat a pass as a helpful signal, not proof. Try it on a disposable
 1. Reads the PR's title, description and diff, plus related Python files: imports, callers and tests.
 2. Asks the LLM for findings, splitting large PRs into parts.
 3. Asks the LLM again to verify each finding against the code. Findings judged invalid are dropped.
-4. Posts inline comments marked `CRITICAL`, `MAJOR` or `NIT`, a summary, and a `pr-agent/review` pass/fail status.
+4. Posts inline comments marked `CRITICAL`, `MAJOR` or `NIT`, a summary of the verified result, and a
+   `pr-agent/review` pass/fail status.
 
 **Fix** (loop only)
 

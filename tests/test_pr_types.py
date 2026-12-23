@@ -74,7 +74,9 @@ def review(monkeypatch):
             reply = replies.pop(0)
             if isinstance(reply, Exception):
                 raise reply
-            return ReviewResult.model_validate({"summary": "s", "comments": reply})
+            return ReviewResult.model_validate(
+                {"summary": "MODEL SUMMARY", "comments": reply}
+            )
 
         def verify(**kwargs):
             run.verified_against.append(kwargs["diff"])
@@ -1113,7 +1115,7 @@ def test_nits_are_posted_on_a_passing_pr(review):
 
     assert len(review.posted[0][4]) == 1
     assert review.statuses == [
-        {"passed": True, "description": "Passed with 1 minor finding(s)"}
+        {"passed": True, "description": "Passed with 1 minor finding"}
     ]
 
 
@@ -1387,3 +1389,61 @@ def test_loop_checks_the_clone_before_reviewing(clone, monkeypatch, fork):
         pipeline.run_pr_loop(clone.path, "o/r", 1, 1)
 
     assert run_review.called is fork
+
+
+# The summary states the verified result, not the model's first impression
+
+
+def test_rejected_finding_does_not_reach_the_summary(review):
+    result = review(
+        [changed("a.js")],
+        [[finding("a.js", body="side effects")]],
+        verdict="INVALID",
+        publish=True,
+    )
+
+    assert result.approve is True
+    assert review.posted[0][3] == result.summary == "No issues found."
+    assert review.statuses[0]["description"] == "No issues found"
+
+
+@pytest.mark.parametrize(
+    ("severities", "line", "verdict", "expected"),
+    [
+        (["MAJOR"], 1, "VALID", "1 issue found: 1 major"),
+        (
+            ["NIT", "MAJOR", "CRITICAL", "MAJOR"],
+            1,
+            "VALID",
+            "4 issues found: 1 critical, 2 major, 1 nit",
+        ),
+        (["MAJOR"], 9, "VALID", "1 issue found: 1 major"),
+        (["NIT", "NIT"], 1, "VALID", "Passed with 2 minor findings"),
+        (["MAJOR"], 1, "UNCERTAIN", "Not fully verified; needs a human review"),
+    ],
+)
+def test_summary_and_status_agree(review, severities, line, verdict, expected):
+    findings = [
+        finding("a.js", line, body=f"bug {i}", severity=severity)
+        for i, severity in enumerate(severities)
+    ]
+
+    result = review([changed("a.js")], [findings], verdict=verdict, publish=True)
+
+    assert result.summary.startswith(f"{expected}.")
+    assert "MODEL SUMMARY" not in review.posted[0][3]
+    assert review.statuses[0]["description"] == expected
+
+
+def test_large_pr_gets_one_result_line(review, monkeypatch):
+    monkeypatch.setenv("REVIEW_BATCH_CHARS", "300")
+
+    patch = "@@ -0,0 +1 @@\n+" + "x" * 150
+
+    result = review(
+        [changed("a.js", patch), changed("b.js", patch)],
+        [[finding("a.js")], [finding("b.js", severity="CRITICAL")]],
+    )
+
+    assert len(review.prompts) == 2
+    assert result.summary == "2 issues found: 1 critical, 1 major."
