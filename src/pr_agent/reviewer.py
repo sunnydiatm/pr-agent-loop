@@ -187,10 +187,13 @@ def _incomplete_notice(reasons: list[str]) -> str:
 def _split_diff(
     parts: list[tuple[str, str, str]],
     limit: int,
+    *,
+    per_file: bool = False,
 ) -> tuple[list[list[tuple[str, str]]], list[str]]:
     """Pack (path, header, diff) parts into batches of roughly `limit` chars.
 
     Lines carry their own numbers, so a large file can be split anywhere.
+    With per_file, a batch never contains more than one file.
     Also return the files containing lines too long to include in full.
     """
 
@@ -219,7 +222,11 @@ def _split_diff(
     batches: list[list[tuple[str, str]]] = []
     size = 0
     for chunk in chunks:
-        if not batches or size + len(chunk[1]) > limit:
+        if (
+            not batches
+            or size + len(chunk[1]) > limit
+            or (per_file and batches[-1][-1][0] != chunk[0])
+        ):
             batches.append([])
             size = 0
         batches[-1].append(chunk)
@@ -272,6 +279,26 @@ def _failing_severities() -> tuple[str, ...]:
     return SEVERITIES[: SEVERITIES.index(lowest) + 1]
 
 
+def _enabled(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _without_repeats(
+    findings: list[LineCommentItem], extra: list[LineCommentItem]
+) -> list[LineCommentItem]:
+    """Add extra findings, except on lines with an equally serious one."""
+    kept = list(findings)
+    for item in extra:
+        if not any(
+            (other.path, other.line) == (item.path, item.line)
+            and SEVERITIES.index(other.severity)
+            <= SEVERITIES.index(item.severity)
+            for other in kept
+        ):
+            kept.append(item)
+    return kept
+
+
 def _outcome(approve: bool, findings: list[LineCommentItem]) -> str:
     """Describe the final result in one line, from the verified findings."""
     count = len(findings)
@@ -292,8 +319,7 @@ def _skip_reason(details: dict[str, Any]) -> str | None:
     """Return why a PR in this state should not be reviewed, if any."""
     if details["state"] != "open":
         return f"the PR is {details['state']}"
-    drafts = os.getenv("REVIEW_DRAFTS", "").strip().lower()
-    if details["draft"] and drafts not in {"1", "true", "yes"}:
+    if details["draft"] and not _enabled("REVIEW_DRAFTS"):
         return "the PR is a draft (set REVIEW_DRAFTS=true to review drafts)"
     return None
 
@@ -474,7 +500,16 @@ def run_review(
     provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
     model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
 
-    batches, truncated = _split_diff(parts, batch_chars)
+    batches, truncated = _split_diff(
+        parts, batch_chars, per_file=_enabled("REVIEW_PER_FILE")
+    )
+    if len(batches) > max_batches and _enabled("REVIEW_PER_FILE"):
+        # Reviewing files together is better than leaving some out.
+        print(
+            f"One file at a time would need {len(batches)} parts, more than "
+            f"REVIEW_MAX_BATCHES ({max_batches}). Reviewing files together."
+        )
+        batches, truncated = _split_diff(parts, batch_chars)
     if truncated:
         incomplete.append(
             f"Some lines were too long to review: {_file_list(truncated)}"
@@ -536,6 +571,8 @@ def run_review(
 
     results: list[ReviewResult] = []
     verified: list[LineCommentItem] = []
+    # Findings on a file that another part reviews in full.
+    verified_elsewhere: list[LineCommentItem] = []
     uncertain_count = 0
     # Whether any unverified finding would stop the PR if it were true.
     uncertain_blocks = False
@@ -632,12 +669,17 @@ def run_review(
 
         for verdict in _with_retry(verify).verdicts:
             if verdict.verdict == "VALID":
-                verified.append(candidates[verdict.finding_index])
+                finding = candidates[verdict.finding_index]
+                if finding.path in batch_paths:
+                    verified.append(finding)
+                else:
+                    verified_elsewhere.append(finding)
             elif verdict.verdict == "UNCERTAIN":
                 uncertain_count += 1
                 if candidates[verdict.finding_index].severity in failing:
                     uncertain_blocks = True
 
+    verified = _without_repeats(verified, verified_elsewhere)
     blocking = [c for c in verified if c.severity in failing]
 
     # A test may fail only because of a bug elsewhere, and "fixing" it could
