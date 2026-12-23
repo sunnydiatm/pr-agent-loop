@@ -144,6 +144,9 @@ These are optional. `.env.example` lists every setting.
 Expected problems, such as a rejected token, a missing model or a rate limit, end with a short message. Set
 `PR_AGENT_DEBUG=1` to see the full traceback instead.
 
+If the LLM provider asks for a short wait, as with a per-minute limit, the tool waits and tries again for up to five
+minutes per request. It stops straight away for longer waits, such as a used-up daily limit.
+
 ### Project rules
 
 To have your team's conventions enforced, add a `.pr-agent.md` file to the root of the repository being reviewed:

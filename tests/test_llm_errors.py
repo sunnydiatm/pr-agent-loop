@@ -196,3 +196,81 @@ def test_blank_pr_number_setting_is_explained(monkeypatch, capsys):
         pipeline.main()
 
     assert "TEST_PR_NUMBER" in capsys.readouterr().err
+
+
+# Short rate limits are waited out
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    """Send one request with scripted outcomes and a fake clock."""
+    clock = SimpleNamespace(now=0.0, waits=[])
+
+    def sleep(seconds):
+        clock.waits.append(seconds)
+        clock.now += seconds
+
+    monkeypatch.setattr(
+        llm_client, "time", SimpleNamespace(sleep=sleep, monotonic=lambda: clock.now)
+    )
+
+    def run(create):
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        monkeypatch.setattr(llm_client, "_client_for", lambda _: client)
+        return llm_client.generate_structured(
+            provider="groq",
+            model="m",
+            system_prompt="s",
+            user_prompt="u",
+            schema=ReviewResult,
+        )
+
+    run.clock = clock
+    return run
+
+
+def limited(retry_after=None):
+    error = status_error(429, "limit")
+    if retry_after is not None:
+        error.response.headers["retry-after"] = retry_after
+    return error
+
+
+def test_short_rate_limits_are_waited_out(ask, capsys):
+    message = SimpleNamespace(content='{"summary": "s", "comments": []}')
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    result = ask(Mock(side_effect=[limited("8"), limited("2.5"), limited("60"), reply]))
+
+    assert result.summary == "s"
+    assert ask.clock.waits == [9, 3.5, 61]
+    assert "Groq's rate limit was reached. Waiting 9 seconds" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("retry_after", [None, "864", "soon", "nan", "-5"])
+def test_other_rate_limits_stop_straight_away(ask, retry_after):
+    create = Mock(side_effect=limited(retry_after))
+
+    with pytest.raises(LLMServiceError, match="Groq's rate limit"):
+        ask(create)
+
+    create.assert_called_once()
+    assert ask.clock.waits == []
+
+
+def test_waiting_for_a_rate_limit_ends(ask):
+    with pytest.raises(LLMServiceError, match="Groq's rate limit"):
+        ask(Mock(side_effect=limited("50")))
+
+    assert 200 < sum(ask.clock.waits) <= llm_client.MAX_RATE_LIMIT_TOTAL
+
+
+def test_other_errors_are_not_waited_for(ask):
+    create = Mock(side_effect=status_error(500))
+
+    with pytest.raises(LLMServiceError):
+        ask(create)
+
+    create.assert_called_once()
