@@ -137,6 +137,7 @@ These are optional. `.env.example` lists every setting.
 | `REVIEW_IGNORE` | Lockfiles and generated files | Comma-separated patterns, such as `*.lock,vendor/*`. Replaces the default list; an empty value reviews everything |
 | `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |
 | `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
+| `REVIEW_PER_FILE` | `false` | Review one file per request, still with its related code. Uses more requests. Files are reviewed together if there would be more than `REVIEW_MAX_BATCHES` parts |
 
 ### Troubleshooting
 

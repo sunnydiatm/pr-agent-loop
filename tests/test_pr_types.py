@@ -1447,3 +1447,63 @@ def test_large_pr_gets_one_result_line(review, monkeypatch):
 
     assert len(review.prompts) == 2
     assert result.summary == "2 issues found: 1 critical, 1 major."
+
+
+# One file per request
+
+
+def test_per_file_review_sends_one_file_with_its_related_code(review, monkeypatch):
+    monkeypatch.setenv("REVIEW_PER_FILE", "true")
+    sources = {"app/a.py": "from app import b\n", "app/b.py": "VALUE = 'related'\n"}
+
+    def fetch(owner, repo, path, ref):
+        if path not in sources:
+            raise NotFound()
+        return sources[path]
+
+    result = review([changed("app/a.py"), changed("app/b.py")], [[], []], fetch=fetch)
+
+    assert result.approve is True
+    assert ["FILE: app/a.py (modified)" in p for p in review.prompts] == [True, False]
+    assert ["FILE: app/b.py (modified)" in p for p in review.prompts] == [False, True]
+    assert "VALUE = 'related'" in review.prompts[0]
+
+
+def test_files_are_reviewed_together_by_default(review):
+    review([changed("a.js"), changed("b.js")])
+
+    assert len(review.prompts) == 1
+
+
+def test_per_file_review_never_leaves_files_out(review, monkeypatch, capsys):
+    monkeypatch.setenv("REVIEW_PER_FILE", "true")
+    monkeypatch.setenv("REVIEW_MAX_BATCHES", "2")
+
+    result = review([changed(f"f{i}.js") for i in range(3)])
+
+    assert len(review.prompts) == 1
+    assert all(f"FILE: f{i}.js" in review.prompts[0] for i in range(3))
+    assert result.approve is True
+    assert "Reviewing files together" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("own", "other", "bodies"),
+    [
+        ("MAJOR", "MAJOR", ["own"]),
+        ("CRITICAL", "MAJOR", ["own"]),
+        ("NIT", "MAJOR", ["own", "other"]),
+        (None, "MAJOR", ["other"]),
+    ],
+)
+def test_same_line_found_from_two_files_is_reported_once(
+    review, monkeypatch, own, other, bodies
+):
+    monkeypatch.setenv("REVIEW_PER_FILE", "true")
+    from_a = [finding("b.js", body="other", severity=other)]
+    from_b = [finding("b.js", body="own", severity=own)] if own else []
+
+    result = review([changed("a.js"), changed("b.js")], [from_a, from_b])
+
+    assert [c.body for c in result.comments] == bodies
+    assert result.approve is False
