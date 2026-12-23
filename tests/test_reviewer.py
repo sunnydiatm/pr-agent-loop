@@ -418,7 +418,7 @@ def test_run_review_publishes_inline_comments(
     assert captured["owner"] == "owner"
     assert captured["repo_name"] == "repo"
     assert captured["pr_number"] == 10
-    assert captured["body"] == "Found an issue"
+    assert captured["body"] == "1 issue found: 1 critical."
     assert captured["event"] == "COMMENT"
     assert captured["commit_id"] == "abc123"
 
