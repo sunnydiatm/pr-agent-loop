@@ -73,7 +73,8 @@ PRs. The code is still sent to the LLM.
 
 ### Review and fix
 
-Check out the PR branch in a local clone, with its latest commit and no uncommitted changes to tracked files. Then:
+Check out the PR branch in a local clone, with its latest commit and no uncommitted changes to tracked files. The loop
+checks this before it reviews or posts anything, and tells you what to run if something is wrong. Then:
 
 ```bash
 python -m pr_agent.pipeline --repo owner/repository --pr 123 --path /path/to/clone --max-rounds 1

@@ -250,6 +250,7 @@ def loop(monkeypatch, tmp_path):
         monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
         monkeypatch.setattr(pipeline, "is_fork_pr", lambda *a: fork)
         monkeypatch.setattr(pipeline, "get_pr_head", lambda *a: ("branch", head))
+        monkeypatch.setattr(pipeline, "ensure_on_pr_commit", lambda *a: None)
         monkeypatch.setattr(pipeline.time, "sleep", lambda _: None)
         monkeypatch.setattr(pipeline, "run_review", Mock(side_effect=reviews))
         monkeypatch.setattr(pipeline, "run_fix_pass", fix)
@@ -1175,6 +1176,7 @@ def test_loop_stops_without_fixing_when_only_nits_remain(loop, monkeypatch, caps
         fixer_test_command=("true",),
     )
     monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(pipeline, "is_fork_pr", lambda *a: True)
     monkeypatch.setattr(pipeline, "run_review", lambda *a, **k: result)
     monkeypatch.setattr(pipeline, "run_fix_pass", fix)
 
@@ -1279,3 +1281,109 @@ def test_finding_near_an_open_comment_moves_to_the_summary(
     body, inline = review.posted[0][3:5]
     assert len(inline) == inline_count
     assert ("new wording" in body) is (inline_count == 0)
+
+
+# The clone is checked before anything is reviewed
+
+
+@pytest.fixture
+def clone(tmp_path):
+    """A clone, in a folder with a space, on the PR's branch and commit."""
+    run = SimpleNamespace(branch="fix/it's;here", path=tmp_path / "my clone")
+    git(tmp_path, "init", "--bare", "origin.git")
+    author = tmp_path / "author"
+    git(tmp_path, "init", "-b", "other", str(author))
+    for repo in (author, run.path):
+        if repo == run.path:
+            git(tmp_path, "clone", "-b", run.branch, "origin.git", str(repo))
+        git(repo, "config", "user.name", "t")
+        git(repo, "config", "user.email", "t@example.com")
+        git(repo, "config", "commit.gpgsign", "false")
+        if repo == author:
+            (author / "a.py").write_text("x = 1\n")
+            git(author, "add", ".")
+            git(author, "commit", "-m", "one")
+            git(author, "branch", run.branch)
+            git(author, "remote", "add", "origin", str(tmp_path / "origin.git"))
+            git(author, "push", "origin", "other", run.branch)
+    run.author = author
+    run.sha = git(run.path, "rev-parse", "HEAD")
+    return run
+
+
+def run_suggested_commands(message):
+    commands = [line for line in message.splitlines() if line.startswith("  git ")]
+    assert commands
+    for command in commands:
+        subprocess.run(command, shell=True, check=True, capture_output=True)
+
+
+def test_clone_on_the_pr_commit_is_accepted(clone):
+    (clone.path / "report.txt").write_text("untracked")
+
+    git_ops.ensure_on_pr_commit(clone.path, clone.branch, clone.sha)
+
+
+@pytest.mark.parametrize("detached", [False, True])
+def test_wrong_branch_is_explained_and_fixable(clone, detached):
+    if detached:
+        git(clone.path, "checkout", "--detach")
+    else:
+        git(clone.path, "switch", "other")
+
+    with pytest.raises(RuntimeError, match="Nothing was reviewed") as caught:
+        git_ops.ensure_on_pr_commit(clone.path, clone.branch, clone.sha)
+
+    run_suggested_commands(str(caught.value))
+    git_ops.ensure_on_pr_commit(clone.path, clone.branch, clone.sha)
+
+
+def test_clone_behind_the_pr_is_explained_and_fixable(clone):
+    git(clone.author, "switch", clone.branch)
+    git(clone.author, "commit", "--allow-empty", "-m", "two")
+    git(clone.author, "push", "origin", clone.branch)
+    sha = git(clone.author, "rev-parse", "HEAD")
+
+    with pytest.raises(RuntimeError, match="latest commit") as caught:
+        git_ops.ensure_on_pr_commit(clone.path, clone.branch, sha)
+
+    run_suggested_commands(str(caught.value))
+    git_ops.ensure_on_pr_commit(clone.path, clone.branch, sha)
+
+
+def test_unpushed_commits_are_explained_and_fixable(clone):
+    git(clone.path, "commit", "--allow-empty", "-m", "local")
+
+    with pytest.raises(RuntimeError, match="not on the PR yet") as caught:
+        git_ops.ensure_on_pr_commit(clone.path, clone.branch, clone.sha)
+
+    run_suggested_commands(str(caught.value))
+    pushed = git(clone.path, "ls-remote", "origin", f"refs/heads/{clone.branch}")
+    git_ops.ensure_on_pr_commit(clone.path, clone.branch, pushed.split()[0])
+
+
+def test_uncommitted_changes_are_refused_early(clone):
+    (clone.path / "a.py").write_text("x = 2\n")
+
+    with pytest.raises(RuntimeError, match="dirty working tree"):
+        git_ops.ensure_on_pr_commit(clone.path, clone.branch, clone.sha)
+
+
+@pytest.mark.parametrize("fork", [False, True])
+def test_loop_checks_the_clone_before_reviewing(clone, monkeypatch, fork):
+    git(clone.path, "switch", "other")
+    settings = SimpleNamespace(
+        validate_for_runtime=lambda: None,
+        reviewer_provider="ollama",
+        fixer_test_command=("true",),
+    )
+    run_review = Mock(side_effect=KeyError("review started"))
+    monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
+    monkeypatch.setattr(pipeline, "is_fork_pr", lambda *a: fork)
+    monkeypatch.setattr(pipeline, "get_pr_head", lambda *a: (clone.branch, clone.sha))
+    monkeypatch.setattr(pipeline, "run_review", run_review)
+
+    with pytest.raises(KeyError if fork else RuntimeError):
+        pipeline.run_pr_loop(clone.path, "o/r", 1, 1)
+
+    assert run_review.called is fork

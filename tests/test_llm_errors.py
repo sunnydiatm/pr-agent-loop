@@ -134,6 +134,8 @@ def test_loop_says_what_was_and_was_not_done(monkeypatch, tmp_path, failing, not
     review._head_branch, review._head_sha = "branch", "sha"
     monkeypatch.setattr(pipeline.Settings, "from_env", lambda: settings)
     monkeypatch.setattr(pipeline, "is_fork_pr", lambda *a: False)
+    monkeypatch.setattr(pipeline, "get_pr_head", lambda *a: ("branch", "sha"))
+    monkeypatch.setattr(pipeline, "ensure_on_pr_commit", lambda *a: None)
     monkeypatch.setattr(pipeline, "run_review", Mock(return_value=review))
     monkeypatch.setattr(pipeline, "run_fix_pass", Mock(return_value=1))
     monkeypatch.setattr(
