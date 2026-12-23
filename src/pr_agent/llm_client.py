@@ -3,13 +3,16 @@ from __future__ import annotations
 import json
 import os
 import re
-from typing import TypeVar
+import time
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from openai import (
     APIConnectionError,
     APIError,
     APITimeoutError,
     OpenAI,
+    RateLimitError,
 )
 from pydantic import BaseModel
 
@@ -18,6 +21,12 @@ from .config import Provider
 T = TypeVar("T", bound=BaseModel)
 
 PROVIDER_NAMES = {"openrouter": "OpenRouter", "groq": "Groq", "ollama": "Ollama"}
+
+# Per-minute limits clear within about a minute. A longer wait means a daily
+# limit, which is not worth waiting for.
+MAX_RATE_LIMIT_WAIT = 90
+# Seconds to keep trying one request before giving up.
+MAX_RATE_LIMIT_TOTAL = 300
 
 
 class LLMServiceError(Exception):
@@ -117,6 +126,35 @@ def _strip_code_fences(value: str) -> str:
     return match.group(1).strip() if match else value
 
 
+def _requested_wait(exc: RateLimitError) -> float | None:
+    """Return how many seconds the provider asked us to wait, if it said."""
+    try:
+        seconds = float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        return None
+    return seconds if 0 <= seconds <= MAX_RATE_LIMIT_WAIT else None
+
+
+def _wait_out_rate_limits(send: Callable[[], Any], provider: Provider) -> Any:
+    """Send a request, waiting whenever a short-lived limit is reached."""
+    deadline = time.monotonic() + MAX_RATE_LIMIT_TOTAL
+    while True:
+        try:
+            return send()
+        except RateLimitError as exc:
+            wait = _requested_wait(exc)
+            if wait is None:
+                raise
+            wait += 1  # The provider may round down.
+            if time.monotonic() + wait > deadline:
+                raise
+            print(
+                f"{PROVIDER_NAMES[provider]}'s rate limit was reached. "
+                f"Waiting {wait:.0f} seconds..."
+            )
+            time.sleep(wait)
+
+
 def generate_structured(
     *,
     provider: Provider,
@@ -127,14 +165,17 @@ def generate_structured(
 ) -> T:
     client = _client_for(provider)
     try:
-        response = client.chat.completions.create(
-            model=model,
-            temperature=0.1,
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
+        response = _wait_out_rate_limits(
+            lambda: client.chat.completions.create(
+                model=model,
+                temperature=0.1,
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            ),
+            provider,
         )
     except APIError as exc:
         # Groq checks the reply itself and reports invalid JSON as an error.
