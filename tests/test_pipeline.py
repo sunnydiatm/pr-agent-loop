@@ -53,6 +53,8 @@ def mock_settings(monkeypatch):
 
     monkeypatch.setattr(pipeline, "is_fork_pr", lambda *args: False)
     monkeypatch.setattr(pipeline, "_wait_for_new_head", lambda *args: True)
+    monkeypatch.setattr(pipeline, "get_pr_head", lambda *args: ("b", "sha"))
+    monkeypatch.setattr(pipeline, "ensure_on_pr_commit", lambda *args: None)
 
     return settings
 

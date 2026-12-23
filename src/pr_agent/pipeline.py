@@ -13,6 +13,7 @@ from .config import Settings
 from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
 from .gh_client import get_pr_head, is_fork_pr
+from .git_ops import ensure_on_pr_commit
 from .llm_client import LLMServiceError
 from .reviewer import run_review
 from .schemas import SEVERITIES
@@ -61,6 +62,13 @@ def run_pr_loop(
         raise ValueError(
             "FIXER_TEST_COMMAND must be configured before running the loop, "
             'for example ["python", "-m", "pytest", "-q"]'
+        )
+
+    # Fork PRs are review-only, so they need no checkout.
+    owner, repo_name = repo_full_name.split("/", 1)
+    if not is_fork_pr(owner, repo_name, pr_number):
+        ensure_on_pr_commit(
+            repo_path, *get_pr_head(owner, repo_name, pr_number)
         )
 
     tracker = FindingTracker()

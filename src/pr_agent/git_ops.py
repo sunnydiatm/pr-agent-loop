@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -58,6 +59,42 @@ def ensure_clean_worktree(repo_path: Path) -> None:
     )
     if status:
         raise GitCommandError(f"Refusing to run with a dirty working tree:\n{status}")
+
+
+def ensure_on_pr_commit(repo_path: Path, branch: str, sha: str) -> None:
+    """Refuse a clone that is not ready to fix the PR, saying how to fix it."""
+    repo = ensure_repository(repo_path)
+    # First, because uncommitted changes can also stop a branch switch.
+    ensure_clean_worktree(repo)
+
+    def steps(*commands: str) -> str:
+        prefix = f"git -C {shlex.quote(str(repo))}"
+        lines = [f"  {prefix} {command}" for command in commands]
+        return "\n".join(["Nothing was reviewed or posted. Run:", *lines])
+
+    current = run_git(["branch", "--show-current"], repo)
+    if current != branch:
+        where = f"on branch {current!r}" if current else "not on a branch"
+        raise RuntimeError(
+            f"{repo} is {where}, but the PR's branch is {branch!r}. "
+            + steps("fetch origin", f"switch {shlex.quote(branch)}")
+        )
+
+    local_sha = run_git(["rev-parse", "HEAD"], repo)
+    if local_sha == sha:
+        return
+
+    try:
+        run_git(["merge-base", "--is-ancestor", sha, local_sha], repo)
+    except GitCommandError:
+        raise RuntimeError(
+            f"{repo} does not have the PR's latest commit ({sha[:7]}). "
+            + steps("pull --ff-only")
+        ) from None
+    raise RuntimeError(
+        f"{repo} has commits that are not on the PR yet. "
+        + steps(f"push origin {shlex.quote(branch)}")
+    )
 
 
 def has_commit(repo_path: Path, sha: str) -> bool:
