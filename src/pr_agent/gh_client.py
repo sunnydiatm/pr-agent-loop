@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from github import Github, GithubException
 
-GRAPHQL_URL = "https://api.github.com/graphql"
+DEFAULT_API_URL = "https://api.github.com"
 
 # Git's well-known object ID for a zero-byte file.
 EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
@@ -23,8 +24,38 @@ def _token() -> str:
     return token
 
 
+def _api_url() -> str:
+    """Return the REST address, which GitHub Actions sets by itself.
+
+    The token is sent there, so refuse anything that is not clearly an API.
+    """
+    url = (os.getenv("GITHUB_API_URL") or DEFAULT_API_URL).strip().rstrip("/")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or not (
+            parts.path == "/api/v3"
+            or (parts.path == "" and parts.hostname.startswith("api."))
+        )
+    ):
+        raise ValueError(
+            "GITHUB_API_URL must look like https://github.example.com/api/v3 "
+            f"for GitHub Enterprise Server, or be {DEFAULT_API_URL}"
+        )
+    return url
+
+
+def _graphql_url() -> str:
+    # Enterprise Server uses /api/v3 for REST but /api/graphql for GraphQL.
+    return _api_url().removesuffix("/v3") + "/graphql"
+
+
 def _github() -> Github:
-    return Github(_token(), timeout=30)
+    return Github(_token(), base_url=_api_url(), timeout=30)
 
 
 def get_authenticated_user_login() -> str:
@@ -43,7 +74,7 @@ def get_authenticated_user_login() -> str:
 
 def _graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
     response = requests.post(
-        GRAPHQL_URL,
+        _graphql_url(),
         headers={"Authorization": f"Bearer {_token()}", "Accept": "application/vnd.github+json"},
         json={"query": query, "variables": variables},
         timeout=30,

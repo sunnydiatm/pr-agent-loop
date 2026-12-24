@@ -137,6 +137,7 @@ These are optional. `.env.example` lists every setting.
 | `REVIEW_IGNORE` | Lockfiles and generated files | Comma-separated patterns, such as `*.lock,vendor/*`. Replaces the default list; an empty value reviews everything |
 | `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |
 | `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
+| `GITHUB_API_URL` | `https://api.github.com` | For GitHub Enterprise Server, `https://<your host>/api/v3` |
 | `REVIEW_PER_FILE` | `false` | Review one file per request, still with its related code. Uses more requests. Files are reviewed together if there would be more than `REVIEW_MAX_BATCHES` parts |
 
 ### Troubleshooting
@@ -174,7 +175,6 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 - Reviews are started by hand. No GitHub Action or webhook runs them for you.
 - Every review covers the whole PR, not only what changed since the last one.
 - The fixer cannot add imports, or change anything outside the function it is fixing.
-- Only github.com is supported, not GitHub Enterprise Server.
 - Do not run two loops on the same clone at once.
 
 ## Development

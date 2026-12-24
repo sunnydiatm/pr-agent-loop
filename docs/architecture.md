@@ -144,4 +144,4 @@ fixer. Change them together, and keep recognising the old format.
 ## Where settings are read
 
 `Settings` covers the loop. The reviewer reads the `REVIEW_*` settings straight from the environment, and
-`llm_client.py` reads API keys and URLs, so the reviewer works alone without the loop's settings.
+`llm_client.py` reads API keys and URLs, and `gh_client.py` reads the token and `GITHUB_API_URL`, so the reviewer works alone without the loop's settings.
