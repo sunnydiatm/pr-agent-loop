@@ -99,7 +99,7 @@ def review(monkeypatch):
             "get_file_contents": fetch_or_rules,
             "get_pr_details": lambda *a: {**OPEN_PR, **(details or {})},
             "set_commit_status": lambda *a, **k: run.statuses.append(k),
-            "get_python_file_paths": tree or (lambda *a: []),
+            "get_source_file_paths": tree or (lambda *a: []),
             "fetch_unresolved_threads": lambda *a: threads,
             "get_authenticated_user_login": lambda: "agent",
             "generate_structured": generate,
@@ -656,9 +656,9 @@ def test_review_reads_from_local_clone(review, tmp_path, monkeypatch):
     monkeypatch.setattr(
         reviewer, "has_commit", lambda repo, _: git_ops.has_commit(repo, sha)
     )
-    read, listing = git_ops.read_file_at, git_ops.list_python_files_at
+    read, listing = git_ops.read_file_at, git_ops.list_source_files_at
     monkeypatch.setattr(reviewer, "read_file_at", lambda r, _, p: read(r, sha, p))
-    monkeypatch.setattr(reviewer, "list_python_files_at", lambda r, _: listing(r, sha))
+    monkeypatch.setattr(reviewer, "list_source_files_at", lambda r, _: listing(r, sha))
 
     review([changed("a.py")], fetch=fail, tree=fail, repo_path=tmp_path)
 

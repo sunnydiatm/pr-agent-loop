@@ -22,17 +22,18 @@ from .gh_client import (
     get_pr_details,
     get_pr_diff_summary,
     get_pr_head,
-    get_python_file_paths,
+    get_source_file_paths,
     post_review_comments,
     set_commit_status,
 )
-from .git_ops import has_commit, list_python_files_at, read_file_at
+from .git_ops import has_commit, list_source_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
 from .llm_client import generate_structured
 from .repository_context import (
     MAX_CONTEXT_CHARS,
     build_repository_context,
     format_repository_context,
+    is_source_file,
     is_test_path,
 )
 from .schemas import (
@@ -466,7 +467,7 @@ def run_review(
             if secrets:
                 with_secrets.append(path)
             parts.append((path, header, text))
-        elif item.get("pure_rename") and path.endswith(".py"):
+        elif item.get("pure_rename") and is_source_file(path):
             # Content is unchanged, but importers of the old path may break.
             parts.append((path, header, "(no content changes)"))
         else:
@@ -543,7 +544,7 @@ def run_review(
     use_clone = repo_path is not None and has_commit(repo_path, head_sha)
     unreadable: set[str] = set()
     fetched: dict[str, str] = {}
-    python_files: list[str] | None = None
+    source_paths: list[str] | None = None
 
     def fetch_text(
         owner: str, repo_name: str, path: str, ref: str
@@ -564,19 +565,19 @@ def run_review(
                 return None
         return fetched[path]
 
-    def list_python_files(owner: str, repo_name: str, ref: str) -> list[str]:
-        nonlocal python_files
-        if python_files is None:
+    def list_source_files(owner: str, repo_name: str, ref: str) -> list[str]:
+        nonlocal source_paths
+        if source_paths is None:
             try:
-                python_files = (
-                    list_python_files_at(repo_path, ref)
+                source_paths = (
+                    list_source_files_at(repo_path, ref)
                     if use_clone
-                    else get_python_file_paths(owner, repo_name, ref)
+                    else get_source_file_paths(owner, repo_name, ref)
                 )
             except RepositoryTreeTruncatedError as exc:
                 print(f"Skipping the search for callers: {exc}")
-                python_files = []
-        return python_files
+                source_paths = []
+        return source_paths
 
     results: list[ReviewResult] = []
     verified: list[LineCommentItem] = []
@@ -600,7 +601,7 @@ def run_review(
             [item for item in files if item["filename"] in batch_paths],
             head_sha,
             fetch_file=fetch_text,
-            list_python_files=list_python_files,
+            list_source_files=list_source_files,
             max_chars=min(MAX_CONTEXT_CHARS, batch_chars),
         )
 

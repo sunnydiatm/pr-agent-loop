@@ -38,7 +38,7 @@ All are in `src/pr_agent/`.
 | `verifier.py` | `verify_findings`: second LLM call that judges each finding. Holds `VERIFIER_SYSTEM` |
 | `fixer.py` | `run_fix_pass`: generate, limit, approve, test, commit, push, reply. Holds `FIXER_SYSTEM` |
 | `historical_thread_resolver.py` | Assesses and resolves this account's older threads. Its prompt is inside `assess_historical_threads` |
-| `repository_context.py` | Finds related Python files, and recognises test paths |
+| `repository_context.py` | Finds related Python, JavaScript and TypeScript files, and recognises test paths |
 | `finding_tracker.py` | Tracks findings between rounds, in memory only |
 | `llm_client.py` | `generate_structured`: the only place that calls an LLM. Rate-limit waits and error messages |
 | `secret_filter.py` | Finds values that look like credentials, hides them and restores them |
@@ -53,7 +53,7 @@ All are in `src/pr_agent/`.
 
 1. **Check state.** Closed, merged and, by default, draft PRs are skipped. A dry run skips this check.
 2. **Read the diff.** `get_pr_diff_summary` fails if the PR changes while it is being read. Ignored files are set
-   aside. Files without a patch are added to `incomplete`, unless empty. Pure renames of Python files are still
+   aside. Files without a patch are added to `incomplete`, unless empty. Pure renames of `is_source_file` paths are still
    reviewed, because importers may break.
 3. **Split into batches** of about `REVIEW_BATCH_CHARS`, or one file each with `REVIEW_PER_FILE`. Batches beyond
    `REVIEW_MAX_BATCHES` are not reviewed, and are added to `incomplete`.
@@ -76,7 +76,8 @@ Files come from the local clone if it has the head commit, and otherwise from th
 
 ### Related-file context
 
-`build_repository_context` is Python-only. It takes the changed files, then unchanged files that import them, then
+`build_repository_context` handles Python, JavaScript and TypeScript. Python imports are parsed; the others are matched
+with a pattern, relative imports only, and looked up in the list of files at the commit. It takes the changed files, then unchanged files that import them, then
 their imports and likely test files. It is limited to 12 files, 60,000 characters (or the batch size, if smaller), 100
 queued paths and 300 files scanned for callers. It can therefore miss callers, and the reviewer prompt says so.
 

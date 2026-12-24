@@ -7,6 +7,8 @@ from urllib.parse import urlsplit
 import requests
 from github import Github, GithubException
 
+from .repository_context import is_source_file
+
 DEFAULT_API_URL = "https://api.github.com"
 
 # Git's well-known object ID for a zero-byte file.
@@ -156,12 +158,12 @@ def get_file_contents(
     return content.decoded_content.decode("utf-8")
 
 
-def get_python_file_paths(
+def get_source_file_paths(
     owner: str,
     repo_name: str,
     ref: str,
 ) -> list[str]:
-    """Return Python file paths from a commit's complete Git tree."""
+    """Return Python, JavaScript and TypeScript paths from a commit's complete Git tree."""
 
     repository = _github().get_repo(f"{owner}/{repo_name}")
     tree = repository.get_git_tree(ref, recursive=True)
@@ -176,8 +178,7 @@ def get_python_file_paths(
         item.path
         for item in tree.tree
         if item.type == "blob"
-        and item.path.endswith(".py")
-        and not item.path.startswith(".")
+        and is_source_file(item.path)
     ]
 
 

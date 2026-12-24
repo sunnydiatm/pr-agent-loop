@@ -750,7 +750,7 @@ def test_get_authenticated_user_login_rejects_empty_login(monkeypatch):
         gh_client.get_authenticated_user_login()
 
 
-def test_get_python_file_paths_returns_python_files(monkeypatch):
+def test_get_source_file_paths_returns_python_files(monkeypatch):
     tree = Mock()
     tree.truncated = False
     tree.tree = [
@@ -769,7 +769,7 @@ def test_get_python_file_paths_returns_python_files(monkeypatch):
 
     monkeypatch.setattr(gh_client, "_github", lambda: github)
 
-    result = gh_client.get_python_file_paths(
+    result = gh_client.get_source_file_paths(
         "owner",
         "repo",
         "abc123",
@@ -786,7 +786,7 @@ def test_get_python_file_paths_returns_python_files(monkeypatch):
     )
 
 
-def test_get_python_file_paths_rejects_truncated_tree(monkeypatch):
+def test_get_source_file_paths_rejects_truncated_tree(monkeypatch):
     tree = Mock()
     tree.truncated = True
     tree.tree = []
@@ -800,7 +800,7 @@ def test_get_python_file_paths_rejects_truncated_tree(monkeypatch):
     monkeypatch.setattr(gh_client, "_github", lambda: github)
 
     with pytest.raises(RuntimeError, match="truncated"):
-        gh_client.get_python_file_paths(
+        gh_client.get_source_file_paths(
             "owner",
             "repo",
             "abc123",

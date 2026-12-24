@@ -10,7 +10,8 @@ severity, so treat a pass as a helpful signal, not proof. Try it on a disposable
 
 **Review**
 
-1. Reads the PR's title, description and diff, plus related Python files: imports, callers and tests.
+1. Reads the PR's title, description and diff, plus related files for Python, JavaScript and TypeScript:
+   imports, callers and tests.
 2. Asks the LLM for findings, splitting large PRs into parts.
 3. Asks the LLM again to verify each finding against the code. Findings judged invalid are dropped.
 4. Posts inline comments marked `CRITICAL`, `MAJOR` or `NIT`, a summary of the verified result, and a
@@ -104,8 +105,8 @@ A PR passes if all of it was reviewed and no `CRITICAL` or `MAJOR` findings rema
 stop it passing or get fixed on their own. Set `REVIEW_FAIL_ON` to change this. These also stop a PR passing, and are
 explained in the summary:
 
-- Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python
-  files are fine.
+- Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python,
+  JavaScript and TypeScript files are fine.
 - Changed files that could not be read as text.
 - Findings that were malformed, could not be verified (unless they are only `NIT`s), or pointed outside the diff.
 - Parts of a PR beyond the size limit.
@@ -124,6 +125,7 @@ The status is not a formal GitHub approval.
 | Pull request | Review | Fix |
 |---|---|---|
 | Python | With related files | Within the function that has the finding |
+| JavaScript and TypeScript | With related files, found through relative imports | Within 20 lines of the finding |
 | Other languages and text files | Diff, and the full file when verifying | Within 20 lines of the finding |
 | From a fork | Yes | No |
 | Draft | Only with `REVIEW_DRAFTS=true` | Same |
@@ -203,7 +205,7 @@ They run on every pull request, and must pass before it can be merged into `main
 | `reviewer.py`, `verifier.py` | Finding and verifying issues |
 | `fixer.py` | Generating, checking, committing and pushing fixes |
 | `historical_thread_resolver.py` | Resolving older review threads |
-| `repository_context.py` | Finding related Python files |
+| `repository_context.py` | Finding related files |
 | `secret_filter.py` | Hiding secrets from the LLM |
 | `finding_tracker.py` | Tracking findings between rounds |
 | `cli.py` | Checking arguments and explaining errors |
