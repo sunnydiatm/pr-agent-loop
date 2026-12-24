@@ -55,6 +55,9 @@ All are in `src/pr_agent/`.
 2. **Read the diff.** `get_pr_diff_summary` fails if the PR changes while it is being read. Ignored files are set
    aside. Files without a patch are added to `incomplete`, unless empty. Pure renames of `is_source_file` paths are still
    reviewed, because importers may break.
+   With `REVIEW_ONLY_CHANGES`, `_already_passed` finds files whose patch is identical to one in a commit that passed, and
+   these are left out of the batches. The commit's status must come from this account and end with `_settings_marker`,
+   a hash of the settings, rules and prompts. Any doubt or error means a full review.
 3. **Split into batches** of about `REVIEW_BATCH_CHARS`, or one file each with `REVIEW_PER_FILE`. Batches beyond
    `REVIEW_MAX_BATCHES` are not reviewed, and are added to `incomplete`.
 4. **Add background:** project rules from the base commit, and the PR title and description as unverified claims.

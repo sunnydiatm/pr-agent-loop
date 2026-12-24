@@ -47,6 +47,10 @@ uses more requests. (#11)
 **Findings near an open comment go in the summary.** Models rarely pick the same line twice for the same problem. The
 text is kept because it might be a different one. (#7)
 
+**Skipping unchanged files builds only on a pass.** After a failed review, nobody has checked whether its findings were
+dealt with, so everything is reviewed again. A pass means that every file was reviewed, either now or in the commit it
+builds on. It is off by default because a new change can break a file that is skipped.
+
 ## Fixing
 
 **A fix may change the whole function.** Reviewers often comment a line or two from the bug, so limiting edits to the

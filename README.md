@@ -150,6 +150,19 @@ These are optional. `.env.example` lists every setting.
 | `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
 | `GITHUB_API_URL` | `https://api.github.com` | For GitHub Enterprise Server, `https://<your host>/api/v3` |
 | `REVIEW_PER_FILE` | `false` | Review one file per request, still with its related code. Uses more requests. Files are reviewed together if there would be more than `REVIEW_MAX_BATCHES` parts |
+| `REVIEW_ONLY_CHANGES` | `false` | Skip files whose changes already passed an earlier review of the same PR. See below |
+
+### Reviewing only what changed
+
+By default every review covers the whole PR. With `REVIEW_ONLY_CHANGES=true`, a file is skipped if its diff is exactly the
+same as in a commit of this PR that already passed, reviewed by the same account. This saves requests on PRs that get
+many pushes.
+
+Everything is reviewed again if no earlier commit passed, if a file is no longer part of the PR, or if the model, project
+rules, `REVIEW_FAIL_ON`, `REVIEW_IGNORE` or this tool's prompts changed. The summary names the files that were skipped.
+
+It is less thorough: a new change that breaks a skipped file is found only if the reviewer notices it from the changed
+file and its related code.
 
 ### Troubleshooting
 
@@ -184,7 +197,6 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 ## Limitations
 
 - Fixes are always started by hand. Only reviews can run automatically.
-- Every review covers the whole PR, not only what changed since the last one.
 - The fixer cannot change anything outside the function it is fixing, except to add an import. The import must come from
   the standard library or a package the file already uses.
 - Do not run two loops on the same clone at once.

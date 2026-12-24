@@ -14,6 +14,7 @@ from .gh_client import (
     get_file_contents,
     get_pr_diff_summary,
     get_pr_head,
+    normalize_login,
     resolve_review_thread,
 )
 from .llm_client import generate_structured
@@ -26,11 +27,6 @@ MAX_BATCH_CHARS = 100_000
 _REVIEW_COMMENT_PATTERN = re.compile(
     r"^\*\*\[(CRITICAL|MAJOR|NIT)\]\*\*\s+\S",
 )
-
-
-def _normalize_login(login: str) -> str:
-    """GitHub reports the same app both as "name" and as "name[bot]"."""
-    return login.casefold().removesuffix("[bot]")
 
 
 def select_agent_authored_threads(
@@ -47,7 +43,7 @@ def select_agent_authored_threads(
         raise ValueError("Authenticated GitHub login is required")
 
     selected: list[dict[str, Any]] = []
-    expected_login = _normalize_login(authenticated_login)
+    expected_login = normalize_login(authenticated_login)
 
     for thread in threads:
         if not isinstance(thread, dict):
@@ -76,7 +72,7 @@ def select_agent_authored_threads(
         if not isinstance(login, str):
             continue
 
-        if _normalize_login(login) != expected_login:
+        if normalize_login(login) != expected_login:
             continue
 
         body = original_comment.get("body")
@@ -379,7 +375,7 @@ def resolve_verified_threads(
     if not isinstance(authenticated_login, str) or not authenticated_login.strip():
         raise RuntimeError("Unable to verify authenticated GitHub user")
 
-    expected_login = _normalize_login(authenticated_login)
+    expected_login = normalize_login(authenticated_login)
     fixed_items = []
 
     for item in assessments:
@@ -420,7 +416,7 @@ def resolve_verified_threads(
 
         if not isinstance(author_login, str):
             continue
-        if _normalize_login(author_login) != expected_login:
+        if normalize_login(author_login) != expected_login:
             continue
         if not isinstance(body, str):
             continue

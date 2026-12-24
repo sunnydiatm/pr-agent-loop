@@ -20,6 +20,7 @@ review and does not replace it.
 - Dry run, readable errors and waiting out short rate limits
 - Letting fixes add safe imports
 - Related files for JavaScript and TypeScript
+- Skipping files that already passed, with `REVIEW_ONLY_CHANGES`
 - Hiding secrets from the LLM
 - GitHub Enterprise Server, through `GITHUB_API_URL`. Not yet tried against a real server
 - An example GitHub Actions workflow for reviews. Not yet run on a real PR
@@ -42,7 +43,6 @@ These were left open in PR descriptions. Check whether they have been done since
 **Not agreed or prioritised.** These come from the README's limitations and gaps seen in the code. Ask the user before
 starting one.
 
-- Review only what changed since the last review. Today every review covers the whole PR.
 - Find related files for more languages, and for JavaScript path aliases such as `@/utils`.
 - Measure review quality on a fixed set of PRs, so prompt and model changes can be compared.
 

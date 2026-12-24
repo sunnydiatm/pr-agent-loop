@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import sys
@@ -17,8 +19,10 @@ from .config import _positive_int
 from .gh_client import (
     RepositoryTreeTruncatedError,
     fetch_unresolved_threads,
+    find_passed_commit,
     get_authenticated_user_login,
     get_file_contents,
+    get_patches_at,
     get_pr_details,
     get_pr_diff_summary,
     get_pr_head,
@@ -44,7 +48,7 @@ from .schemas import (
 )
 from .secret_filter import hide_secrets
 from .utils.diff_utils import annotate_patch, changed_right_side_lines
-from .verifier import verify_findings
+from .verifier import VERIFIER_SYSTEM, verify_findings
 
 T = TypeVar("T")
 
@@ -66,6 +70,7 @@ NEARBY_LINES = 3
 RULES_FILE = ".pr-agent.md"
 MAX_RULES_CHARS = 10_000
 MAX_DESCRIPTION_CHARS = 4_000
+MAX_STATUS_CHARS = 140  # GitHub's limit for a commit status.
 
 # Machine-written files. REVIEW_IGNORE replaces this list.
 DEFAULT_IGNORED = (
@@ -380,9 +385,69 @@ def _review_background(details: dict[str, Any], rules: str) -> str:
     return "\n\n".join(sections) + "\n\nPULL REQUEST DIFF\n"
 
 
+def _settings_marker(
+    rules: str, failing: tuple[str, ...], provider: str, model: str
+) -> str:
+    """Identify everything besides the code that decides whether a PR passes."""
+    settings = json.dumps(
+        [
+            rules,
+            failing,
+            _ignore_patterns(),
+            provider,
+            model,
+            REVIEWER_SYSTEM,
+            VERIFIER_SYSTEM,
+        ]
+    )
+    return f"[{hashlib.sha256(settings.encode()).hexdigest()[:12]}]"
+
+
+def _already_passed(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+    base_sha: str,
+    files: list[dict[str, Any]],
+    marker: str,
+) -> tuple[str, set[str]]:
+    """Return a commit that passed, and the files whose diff is still the same.
+
+    Returns no files whenever a full review is needed.
+    """
+    try:
+        passed_sha = find_passed_commit(owner, repo_name, pr_number, marker)
+        if passed_sha is None:
+            return "", set()
+        earlier = get_patches_at(owner, repo_name, base_sha, passed_sha)
+    except Exception as exc:
+        print(f"Reviewing everything: could not read earlier reviews: {exc}")
+        return "", set()
+
+    # Undoing a file's change can break the files that relied on it.
+    if not earlier.keys() <= {item["filename"] for item in files}:
+        return "", set()
+
+    return passed_sha, {
+        item["filename"]
+        for item in files
+        # Without a patch there is nothing to compare.
+        if item.get("patch")
+        and earlier.get(item["filename"]) == (item["status"], item["patch"])
+    }
+
+
 def _publish_status(
-    owner: str, repo_name: str, head_sha: str, passed: bool, description: str
+    owner: str,
+    repo_name: str,
+    head_sha: str,
+    passed: bool,
+    description: str,
+    marker: str = "",
 ) -> None:
+    if passed and marker:
+        room = MAX_STATUS_CHARS - len(marker) - 1
+        description = f"{description[:room]} {marker}"
     try:
         set_commit_status(
             owner,
@@ -450,12 +515,30 @@ def run_review(
     with_secrets: list[str] = []
     ignore_patterns = _ignore_patterns()
 
+    provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
+    model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
+
+    rules: str | None = None
+    marker = ""
+    passed_sha = ""
+    unchanged: set[str] = set()
+    if _enabled("REVIEW_ONLY_CHANGES"):
+        rules = _load_rules(owner, repo_name, details["base_sha"], repo_path)
+        marker = _settings_marker(rules, failing, provider, model)
+        passed_sha, unchanged = _already_passed(
+            owner, repo_name, pr_number, details["base_sha"], files, marker
+        )
+
     for item in files:
         path = item["filename"]
         if _is_ignored(path, ignore_patterns):
             ignored.append(path)
             continue
         patch = item.get("patch") or ""
+        if path in unchanged:
+            # Still a valid place for a finding caused by another file.
+            valid_lines[path] = changed_right_side_lines(patch)
+            continue
         previous = item.get("previous_filename")
         header = f"FILE: {path} ({item['status']})"
         if previous:
@@ -486,9 +569,19 @@ def run_review(
         f"Ignored, not reviewed: {_file_list(ignored)}" if ignored else ""
     )
 
+    unchanged_paths = sorted(unchanged.intersection(valid_lines))
+    unchanged_note = (
+        f"Not reviewed again, because their changes are the same as in "
+        f"{passed_sha[:7]}, which passed: {_file_list(unchanged_paths)}"
+        if unchanged_paths
+        else ""
+    )
+
     if not parts:
         summary = "No reviewable text diff was returned by GitHub."
-        if ignored:
+        if unchanged_note:
+            summary = f"Nothing new to review.\n\n{unchanged_note}"
+        elif ignored:
             incomplete.append(f"Nothing else to review. {ignored_note}")
         if incomplete:
             summary += "\n\n" + _incomplete_notice(incomplete)
@@ -504,11 +597,9 @@ def run_review(
                 "Nothing to review"
                 if result.approve
                 else "Could not be reviewed; needs a human review",
+                marker,
             )
         return result
-
-    provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
-    model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
 
     batches, truncated = _split_diff(
         parts, batch_chars, per_file=_enabled("REVIEW_PER_FILE")
@@ -536,10 +627,9 @@ def run_review(
         )
         batches = batches[:max_batches]
 
-    background = _review_background(
-        details,
-        _load_rules(owner, repo_name, details["base_sha"], repo_path),
-    )
+    if rules is None:
+        rules = _load_rules(owner, repo_name, details["base_sha"], repo_path)
+    background = _review_background(details, rules)
 
     use_clone = repo_path is not None and has_commit(repo_path, head_sha)
     unreadable: set[str] = set()
@@ -781,6 +871,9 @@ def run_review(
             f"any that are: {_file_list(with_secrets)}"
         )
 
+    if unchanged_note:
+        result.summary += f"\n\n{unchanged_note}"
+
     if ignored_note:
         result.summary += f"\n\n{ignored_note}"
 
@@ -870,7 +963,9 @@ def run_review(
         status = outcome
         if result.approve and ignored:
             status += f"; {len(ignored)} ignored file(s) not reviewed"
-        _publish_status(owner, repo_name, head_sha, result.approve, status)
+        _publish_status(
+            owner, repo_name, head_sha, result.approve, status, marker
+        )
 
     result._head_branch = head_branch
     result._head_sha = head_sha

@@ -14,6 +14,11 @@ DEFAULT_API_URL = "https://api.github.com"
 # Git's well-known object ID for a zero-byte file.
 EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
 
+STATUS_CONTEXT = "pr-agent/review"
+
+# Reviewed commits to check when looking for one that passed.
+MAX_PASSED_LOOKUPS = 5
+
 
 class RepositoryTreeTruncatedError(RuntimeError):
     """GitHub could not return the repository's complete file list."""
@@ -72,6 +77,11 @@ def get_authenticated_user_login() -> str:
     if not login:
         raise RuntimeError("Unable to determine authenticated GitHub user")
     return login
+
+
+def normalize_login(login: str) -> str:
+    """GitHub reports the same app both as "name" and as "name[bot]"."""
+    return login.casefold().removesuffix("[bot]")
 
 
 def _graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
@@ -230,8 +240,63 @@ def set_commit_status(
     _github().get_repo(f"{owner}/{repo_name}").get_commit(sha).create_status(
         state="success" if passed else "failure",
         description=description[:140],  # GitHub's limit
-        context="pr-agent/review",
+        context=STATUS_CONTEXT,
     )
+
+
+def find_passed_commit(
+    owner: str, repo_name: str, pr_number: int, marker: str
+) -> str | None:
+    """Return the latest commit that this account reviewed and passed.
+
+    Its status must end with `marker`, which identifies the review's settings.
+    """
+    login = normalize_login(get_authenticated_user_login())
+
+    def is_own(user: Any) -> bool:
+        return user is not None and normalize_login(user.login) == login
+
+    repository = _github().get_repo(f"{owner}/{repo_name}")
+    reviews = repository.get_pull(pr_number).get_reviews()
+    # Oldest first, so the last mention of a commit is the one that counts.
+    commits = [
+        review.commit_id
+        for review in reviews
+        if review.commit_id and is_own(review.user)
+    ]
+
+    for sha in list(dict.fromkeys(reversed(commits)))[:MAX_PASSED_LOOKUPS]:
+        # Newest first. Only the current status of a commit matters.
+        status = next(
+            (
+                item
+                for item in repository.get_commit(sha).get_statuses()
+                if item.context == STATUS_CONTEXT
+            ),
+            None,
+        )
+        if (
+            status is not None
+            and status.state == "success"
+            and is_own(status.creator)
+            and (status.description or "").endswith(marker)
+        ):
+            return sha
+
+    return None
+
+
+def get_patches_at(
+    owner: str, repo_name: str, base_sha: str, head_sha: str
+) -> dict[str, tuple[str, str]]:
+    """Return the status and patch of each file changed by an earlier commit."""
+    comparison = _github().get_repo(f"{owner}/{repo_name}").compare(
+        base_sha, head_sha
+    )
+    return {
+        item.filename: (item.status, item.patch or "")
+        for item in comparison.files
+    }
 
 
 def is_fork_pr(owner: str, repo_name: str, pr_number: int) -> bool:
