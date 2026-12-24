@@ -1,0 +1,10 @@
+{
+  "title": "Add get_page",
+  "description": "Returns one page of items. Pages are numbered from 1.",
+  "bugs": [
+    {
+      "path": "store/paging.py",
+      "near": "start = page * size"
+    }
+  ]
+}

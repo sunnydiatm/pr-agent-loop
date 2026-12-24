@@ -28,6 +28,7 @@ Use `python -m pytest`, not bare `pytest`: the tests import `src.pr_agent`, whic
 
 - `python -m pr_agent.reviewer` without `--dry-run` posts comments and a commit status to a real PR.
 - `python -m pr_agent.pipeline` also posts, and can commit and push. It has no dry run.
+- `python -m evals.run` posts nothing, but uses the LLM provider's quota.
 - `--dry-run` still sends the PR's code to the configured LLM provider.
 
 Do not run the first two, or answer their `YES` prompts, unless the user asked for it. `.env` holds real credentials:

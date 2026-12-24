@@ -28,6 +28,25 @@ Fakes cannot show whether a prompt works. After changing a prompt, use `--dry-ru
 agreement because it sends code to the LLM provider. Run it several times, since replies vary, and record the model and
 results in the PR description.
 
+## Measuring review quality
+
+`evals/cases` holds small, made-up PRs with known bugs, and two without any. `evals/run.py` reviews them with the real
+LLM and counts what was found. Nothing is read from or posted to GitHub, but it uses your provider's quota: usually two
+requests per case and run, and more with `REVIEW_PER_FILE`.
+
+```bash
+python -m evals.run --runs 3 --json results.json
+python -m evals.run missing_await broken_caller --model another/model
+```
+
+Replies vary, so compare several runs before and after a change, with the same model and settings. A finding counts if it
+is within five lines of the bug, which does not prove that it describes the bug: read the saved reviews before relying on
+a small difference. The cases are few and simple, so they show that a change made things worse more reliably than how
+good reviews are in general.
+
+To add a case, put the changed files in `after/`, and their old versions and any unchanged files in `before/`. In
+`case.json`, `near` is text that appears on one line of the changed file, at the bug. Nothing in the files may hint at it.
+
 ## Common changes
 
 **Add a setting**

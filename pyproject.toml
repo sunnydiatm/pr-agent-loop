@@ -28,6 +28,8 @@ pythonpath = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# Benchmark cases contain bugs on purpose.
+extend-exclude = ["evals/cases"]
 
 [tool.ruff.lint]
 # Listed explicitly so that a new Ruff version cannot fail CI by adding rules.
