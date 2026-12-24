@@ -18,6 +18,7 @@ source .venv/bin/activate
 python -m pip install -e ".[dev]"
 python -m pytest -q                          # all tests; no keys or network needed
 python -m pytest -q tests/test_reviewer.py   # one file
+python -m ruff check .                       # lint; CI runs this too
 python -m pr_agent.reviewer --repo owner/repository --pr 123 --dry-run
 ```
 

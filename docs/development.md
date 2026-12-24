@@ -16,10 +16,11 @@ Setup and commands are in [CLAUDE.md](../CLAUDE.md) and the [README](../README.m
   `review` fixture runs a whole review with fakes.
 - Other test files match the module they cover. `test_llm_errors.py` covers provider failures.
 
-CI runs `python -m pytest -q` on Python 3.11 and 3.13. The rule protecting `main` requires those jobs by name, so
+CI runs `python -m ruff check .` and `python -m pytest -q` on Python 3.11 and 3.13. The rule protecting `main` requires those jobs by name, so
 renaming them in `.github/workflows/tests.yml` also means updating the rule.
 
-Ruff is a development dependency with a 100-character line length, but CI does not run it.
+The Ruff rules are listed in `pyproject.toml`, so a new Ruff version cannot add rules by itself. `python -m ruff check .
+--fix` applies the safe fixes.
 
 ## Trying a change on a real PR
 

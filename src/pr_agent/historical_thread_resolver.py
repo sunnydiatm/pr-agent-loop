@@ -6,16 +6,16 @@ import re
 import textwrap
 from typing import Any
 
+from .config import Provider
 from .gh_client import (
+    fetch_review_thread,
     fetch_unresolved_threads,
     get_authenticated_user_login,
     get_file_contents,
     get_pr_diff_summary,
     get_pr_head,
     resolve_review_thread,
-    fetch_review_thread,
 )
-from .config import Provider
 from .llm_client import generate_structured
 from .schemas import HistoricalThreadVerificationResult
 

@@ -1,14 +1,13 @@
 import ast
+import stat
 from pathlib import Path
 from unittest.mock import Mock
-import stat
 
 import pytest
 
 from src.pr_agent import fixer
 from src.pr_agent.fixer import _restore_atomically, _write_atomically
 from src.pr_agent.schemas import FilePatch, FixResult, LineCommentItem
-
 
 REVIEWED_BRANCH = "feat/test"
 REVIEWED_SHA = "reviewed-sha"
@@ -1912,8 +1911,10 @@ def test_reconstruct_scoped_plan_rejects_distant_non_python_changes(tmp_path):
     )
 
     assert errors == [
-        "README.md: change at original line 52 is more than "
-        "20 lines from any finding"
+        (
+            "README.md: change at original line 52 is more than "
+            "20 lines from any finding"
+        )
     ]
     assert result is plan
 

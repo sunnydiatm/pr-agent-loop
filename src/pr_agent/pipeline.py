@@ -14,15 +14,15 @@ from .finding_tracker import FindingTracker
 from .fixer import run_fix_pass
 from .gh_client import get_pr_head, is_fork_pr
 from .git_ops import ensure_on_pr_commit
-from .llm_client import LLMServiceError
-from .reviewer import run_review
-from .schemas import SEVERITIES
 from .historical_thread_resolver import (
     assess_historical_threads,
     describe_thread,
     resolve_verified_threads,
     shorten,
 )
+from .llm_client import LLMServiceError
+from .reviewer import run_review
+from .schemas import SEVERITIES
 
 
 def _wait_for_new_head(
@@ -178,7 +178,7 @@ def run_pr_loop(
         findings_to_fix = []
         findings_for_human = []
 
-        for finding, record in zip(review.comments, records):
+        for finding, record in zip(review.comments, records, strict=True):
             if record.attempted_rounds:
                 findings_for_human.append(finding)
             else:

@@ -8,9 +8,8 @@ from unittest.mock import Mock
 import pytest
 
 from src.pr_agent import fixer
-from src.pr_agent.schemas import FilePatch, FixResult, LineCommentItem
 from src.pr_agent.git_ops import GitCommandError
-
+from src.pr_agent.schemas import FilePatch, FixResult, LineCommentItem
 
 BRANCH = "feat/test"
 

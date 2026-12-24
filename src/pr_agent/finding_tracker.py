@@ -4,12 +4,12 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 
 from .schemas import LineCommentItem
 
 
-class FindingStatus(str, Enum):
+class FindingStatus(StrEnum):
     NEW = "new"
     REPEATED = "repeated"
     FIX_ATTEMPTED = "fix_attempted"

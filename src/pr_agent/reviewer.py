@@ -29,20 +29,20 @@ from .gh_client import (
 from .git_ops import has_commit, list_python_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
 from .llm_client import generate_structured
-from .schemas import (
-    FindingVerificationResult,
-    SEVERITIES,
-    LineCommentItem,
-    ReviewResult,
-)
-from .utils.diff_utils import annotate_patch, changed_right_side_lines
-from .verifier import verify_findings
 from .repository_context import (
     MAX_CONTEXT_CHARS,
     build_repository_context,
     format_repository_context,
     is_test_path,
 )
+from .schemas import (
+    SEVERITIES,
+    FindingVerificationResult,
+    LineCommentItem,
+    ReviewResult,
+)
+from .utils.diff_utils import annotate_patch, changed_right_side_lines
+from .verifier import verify_findings
 
 T = TypeVar("T")
 
@@ -609,7 +609,7 @@ def run_review(
 
         # Stage 1: Generate candidate findings from the PR diff.
         part_result = _with_retry(
-            lambda: generate_structured(
+            lambda reviewer_prompt=reviewer_prompt: generate_structured(
                 provider=provider,  # type: ignore[arg-type]
                 model=model,
                 system_prompt=REVIEWER_SYSTEM,
@@ -656,7 +656,11 @@ def run_review(
             source_files[path] = source
             source_chars += len(source)
 
-        def verify() -> FindingVerificationResult:
+        def verify(
+            diff_text: str = diff_text,
+            source_files: dict[str, Any] = source_files,
+            candidates: list[LineCommentItem] = candidates,
+        ) -> FindingVerificationResult:
             verification = verify_findings(
                 provider=provider,
                 model=model,
@@ -765,7 +769,7 @@ def run_review(
 
     if publish:
         # Recheck the PR head immediately before publishing.
-        current_branch, current_sha = get_pr_head(
+        _, current_sha = get_pr_head(
             owner,
             repo_name,
             pr_number,

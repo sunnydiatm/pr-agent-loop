@@ -1,7 +1,9 @@
+from unittest.mock import call, patch
 
 import pytest
 
 from src.pr_agent.historical_thread_resolver import (
+    assess_historical_threads,
     select_agent_authored_threads,
 )
 
@@ -114,11 +116,6 @@ def test_requires_authenticated_login():
 
 
 
-from unittest.mock import patch
-
-from src.pr_agent.historical_thread_resolver import (
-    assess_historical_threads,
-)
 
 
 @patch("src.pr_agent.historical_thread_resolver.generate_structured")
@@ -244,9 +241,6 @@ def test_invalid_llm_result_leaves_thread_uncertain(
 
     assert result["assessments"][0]["verdict"] == "UNCERTAIN"
 
-
-
-from unittest.mock import call
 
 
 def make_assessment(verdict="FIXED"):
