@@ -19,6 +19,13 @@ something unchecked. Ignored files are the exception, and are listed. (`7e45711`
 
 **A fix is rejected if it relies on discarded edits.** Keeping half of a change could leave broken code. (`7e45711`)
 
+**Secrets are hidden, not used to stop a review.** Only formats recognisable by themselves are hidden, because guessing
+from names like `password` would hide ordinary code. A match does not fail the PR, since test data often looks like a
+secret, but the summary names the file.
+
+**Automatic reviews are an example workflow that never runs fixes.** Fixes need a person to type `YES`. The workflow uses
+`pull_request`, not `pull_request_target`, and never checks out the PR, so a fork's code cannot reach the secrets.
+
 ## Review quality
 
 **Findings are verified by a second LLM call.** The verifier treats each one as a claim to check against the code, and
@@ -40,10 +47,19 @@ uses more requests. (#11)
 **Findings near an open comment go in the summary.** Models rarely pick the same line twice for the same problem. The
 text is kept because it might be a different one. (#7)
 
+**Skipping unchanged files builds only on a pass.** After a failed review, nobody has checked whether its findings were
+dealt with, so everything is reviewed again. A pass means that every file was reviewed, either now or in the commit it
+builds on. It is off by default because a new change can break a file that is skipped.
+
 ## Fixing
 
 **A fix may change the whole function.** Reviewers often comment a line or two from the bug, so limiting edits to the
-commented statement rejected correct fixes. New imports and other functions are still refused. (#3)
+commented statement rejected correct fixes. Other functions are still refused. (#3) New imports were
+refused too, until the next entry.
+
+**A fix may add an import, within limits.** Correct fixes were rejected for needing one, such as `import re`. It must be
+from the standard library or a package the file already uses, so the LLM cannot bring in an unknown package. It must also
+be used and not replace an existing name, so code outside the fix behaves as before.
 
 **Each finding is attempted once per run.** One that returns after a fix goes to a human, to avoid an unproductive loop.
 

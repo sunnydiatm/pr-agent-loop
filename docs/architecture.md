@@ -38,9 +38,10 @@ All are in `src/pr_agent/`.
 | `verifier.py` | `verify_findings`: second LLM call that judges each finding. Holds `VERIFIER_SYSTEM` |
 | `fixer.py` | `run_fix_pass`: generate, limit, approve, test, commit, push, reply. Holds `FIXER_SYSTEM` |
 | `historical_thread_resolver.py` | Assesses and resolves this account's older threads. Its prompt is inside `assess_historical_threads` |
-| `repository_context.py` | Finds related Python files, and recognises test paths |
+| `repository_context.py` | Finds related Python, JavaScript and TypeScript files, and recognises test paths |
 | `finding_tracker.py` | Tracks findings between rounds, in memory only |
 | `llm_client.py` | `generate_structured`: the only place that calls an LLM. Rate-limit waits and error messages |
+| `secret_filter.py` | Finds values that look like credentials, hides them and restores them |
 | `gh_client.py` | GitHub access: PyGithub for REST, `requests` for GraphQL review threads |
 | `git_ops.py` | Git commands and checks on the local clone |
 | `schemas.py` | Pydantic models for LLM replies, and `SEVERITIES` |
@@ -52,8 +53,11 @@ All are in `src/pr_agent/`.
 
 1. **Check state.** Closed, merged and, by default, draft PRs are skipped. A dry run skips this check.
 2. **Read the diff.** `get_pr_diff_summary` fails if the PR changes while it is being read. Ignored files are set
-   aside. Files without a patch are added to `incomplete`, unless empty. Pure renames of Python files are still
+   aside. Files without a patch are added to `incomplete`, unless empty. Pure renames of `is_source_file` paths are still
    reviewed, because importers may break.
+   With `REVIEW_ONLY_CHANGES`, `_already_passed` finds files whose patch is identical to one in a commit that passed, and
+   these are left out of the batches. The commit's status must come from this account and end with `_settings_marker`,
+   a hash of the settings, rules and prompts. Any doubt or error means a full review.
 3. **Split into batches** of about `REVIEW_BATCH_CHARS`, or one file each with `REVIEW_PER_FILE`. Batches beyond
    `REVIEW_MAX_BATCHES` are not reviewed, and are added to `incomplete`.
 4. **Add background:** project rules from the base commit, and the PR title and description as unverified claims.
@@ -75,7 +79,8 @@ Files come from the local clone if it has the head commit, and otherwise from th
 
 ### Related-file context
 
-`build_repository_context` is Python-only. It takes the changed files, then unchanged files that import them, then
+`build_repository_context` handles Python, JavaScript and TypeScript. Python imports are parsed; the others are matched
+with a pattern, relative imports only, and looked up in the list of files at the commit. It takes the changed files, then unchanged files that import them, then
 their imports and likely test files. It is limited to 12 files, 60,000 characters (or the batch size, if smaller), 100
 queued paths and 300 files scanned for callers. It can therefore miss callers, and the reviewer prompt says so.
 
@@ -107,6 +112,7 @@ counts as new.
 4. **Limit the scope:**
    - Python: edits must be inside the innermost function containing the finding, or the smallest statement outside
      functions. A guard clause just before it is allowed.
+     So is a new import at the top of the file, if `_is_import_insertion` finds that it cannot affect other code.
    - Other files: edits must be within 20 lines of a finding, or the plan is rejected.
    - Out-of-scope Python edits are discarded if they do not change behaviour. Otherwise the plan is rejected, because
      the rest may depend on them.
@@ -130,6 +136,8 @@ fixer. Change them together, and keep recognising the old format.
 ## LLM replies and errors
 
 - `generate_structured` asks for a JSON object and validates it against a Pydantic model.
+- Secrets are hidden from every prompt here. The review also hides them in the diff before splitting it, so none is cut in
+  half. Only the fixer's `file_patches` get the real values back; an unknown placeholder makes the reply unusable.
 - `RuntimeError` and `ValueError` mean an unusable reply. Pydantic's `ValidationError` is a `ValueError`. The reviewer
   and verifier try twice and the fixer three times. The thread resolver treats failures as `UNCERTAIN`.
 - `LLMServiceError` means the provider could not answer. The reviewer, verifier and fixer do not retry it.
@@ -141,4 +149,4 @@ fixer. Change them together, and keep recognising the old format.
 ## Where settings are read
 
 `Settings` covers the loop. The reviewer reads the `REVIEW_*` settings straight from the environment, and
-`llm_client.py` reads API keys and URLs, so the reviewer works alone without the loop's settings.
+`llm_client.py` reads API keys and URLs, and `gh_client.py` reads the token and `GITHUB_API_URL`, so the reviewer works alone without the loop's settings.

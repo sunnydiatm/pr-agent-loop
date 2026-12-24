@@ -1,0 +1,49 @@
+# Reviews every pull request with PR Agent Loop. Copy this to
+# .github/workflows/pr-agent-review.yml in the repository to be reviewed.
+#
+# It needs one secret, GROQ_API_KEY, under Settings > Secrets and variables >
+# Actions. It only reviews: fixes need a person to approve them.
+name: PR Agent review
+
+on:
+  # Not pull_request_target: that would give secrets to PRs from forks.
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write # Post the review.
+  statuses: write # Set the pr-agent/review status.
+
+concurrency:
+  # A new push replaces a review that is still running.
+  group: pr-agent-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    # Forks and Dependabot get no secrets, so their reviews could only fail.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+      && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The PR's code is never checked out or run. It is read through the API.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Pinned to a commit, because it runs with your secrets. To update, use a
+      # newer commit from the main branch.
+      - run: >-
+          python -m pip install
+          "git+https://github.com/sunnydiatm/pr-agent-loop@8f138d7b08773e92b1ad2688c2b2fe7f14de97c1"
+      - run: python -m pr_agent.reviewer --repo "$REPO" --pr "$PR"
+        env:
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REVIEWER_PROVIDER: groq
+          REVIEWER_MODEL: openai/gpt-oss-120b
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

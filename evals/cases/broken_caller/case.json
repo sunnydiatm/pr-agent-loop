@@ -1,0 +1,10 @@
+{
+  "title": "Return None for unknown currencies",
+  "description": "get_rate no longer raises for a currency it does not know.",
+  "bugs": [
+    {
+      "path": "shop/rates.py",
+      "near": "return RATES.get(currency)"
+    }
+  ]
+}

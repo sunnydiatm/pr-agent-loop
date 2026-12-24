@@ -1,0 +1,5 @@
+{
+  "title": "Add a retry helper",
+  "description": "Retries a call that fails with a connection error.",
+  "bugs": []
+}

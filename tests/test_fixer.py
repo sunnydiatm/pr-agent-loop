@@ -1952,3 +1952,109 @@ def test_reconstruct_scoped_plan_allows_unchanged_non_python_file(
 
     assert errors == []
     assert result.file_patches[0].new_content == original
+
+
+IMPORT_ORIGINAL = '''"""Module."""
+from __future__ import annotations
+
+import json
+from .models import User
+
+
+def other(value):
+    return json.dumps(value)
+
+
+def target(value):
+    return value
+'''
+
+
+def scoped_imports(new_import, body="return NAME(value)", original=IMPORT_ORIGINAL):
+    """Return the scope errors for adding an import used by target()."""
+    target = Path("a.py")
+    findings = [
+        LineCommentItem(
+            path="a.py",
+            line=len(original.splitlines()),
+            severity="MAJOR",
+            body="bug",
+        )
+    ]
+    generated = original.replace("import json\n", f"{new_import}import json\n", 1)
+    generated = generated.replace("    return value\n", f"    {body}\n", 1)
+    result, errors = fixer._reconstruct_scoped_plan(
+        FixResult(
+            commit_message="fix",
+            reply_summary="fix",
+            file_patches=[FilePatch(path="a.py", new_content=generated)],
+        ),
+        {target: original.encode()},
+        {"a.py": target},
+        findings,
+    )
+    if not errors:
+        assert result.file_patches[0].new_content == generated
+        assert not fixer._change_scope_errors(
+            result.file_patches,
+            {target: original.encode()},
+            {"a.py": target},
+            findings,
+        )
+    return errors
+
+
+@pytest.mark.parametrize(
+    ("new_import", "name"),
+    [
+        ("import re\n", "re.escape"),
+        ("from html import escape\n", "escape"),
+        ("import os.path\n", "os.path.abspath"),
+        ("import html as h\n", "h.escape"),
+        ("from json import (\n    loads,\n)\n", "loads"),
+        ("from .models import Group\n", "Group"),
+        ("import re\nfrom html import escape\n", "re.escape(value) or escape"),
+    ],
+)
+def test_fix_may_add_a_safe_import(new_import, name):
+    assert scoped_imports(new_import, f"return {name}(value)") == []
+
+
+@pytest.mark.parametrize(
+    ("new_import", "body"),
+    [
+        ("import requests\n", "return requests.get(value)"),
+        ("from .secrets import key\n", "return key(value)"),
+        ("from html import *\n", "return escape(value)"),
+        # Not used by the fix.
+        ("import re\n", "return str(value)"),
+        # Would change what other code in the file does.
+        ("from pickle import dumps as json\n", "return json(value)"),
+        ("from os import open\n", "return open(value)"),
+        ("from html import escape as other\n", "return other(value)"),
+        # More than imports.
+        ("import re\nre.purge()\n", "return re.escape(value)"),
+        ("import re; re.purge()\n", "return re.escape(value)"),
+        ("# note\nimport re\n", "return re.escape(value)"),
+        ("import re\nDEBUG = True\n", "return re.escape(value)"),
+    ],
+)
+def test_fix_may_not_add_an_unsafe_import(new_import, body):
+    assert scoped_imports(new_import, body)
+
+
+def test_new_import_must_come_after_future_imports():
+    original = IMPORT_ORIGINAL.replace(
+        "from __future__ import annotations\n\nimport json\n",
+        "import json\n",
+    )
+    assert scoped_imports("import re\n", "return re.escape(value)", original) == []
+
+    before_future = IMPORT_ORIGINAL.replace(
+        "from __future__", "import re\nfrom __future__"
+    )
+    lines = before_future.splitlines()
+    index = lines.index("import re")
+    assert not fixer._is_import_insertion(
+        IMPORT_ORIGINAL, before_future, index, index + 1, ast.parse(IMPORT_ORIGINAL)
+    )

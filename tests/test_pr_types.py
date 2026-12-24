@@ -99,7 +99,7 @@ def review(monkeypatch):
             "get_file_contents": fetch_or_rules,
             "get_pr_details": lambda *a: {**OPEN_PR, **(details or {})},
             "set_commit_status": lambda *a, **k: run.statuses.append(k),
-            "get_python_file_paths": tree or (lambda *a: []),
+            "get_source_file_paths": tree or (lambda *a: []),
             "fetch_unresolved_threads": lambda *a: threads,
             "get_authenticated_user_login": lambda: "agent",
             "generate_structured": generate,
@@ -455,18 +455,25 @@ ORIGINAL = "def f(p):\n    return p\n"
 
 
 def test_fix_that_needs_a_dropped_import_is_rejected(fix):
-    broken = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+    broken = "import requests\n\ndef f(p):\n    return requests.get(p)\n"
 
     assert fix(ORIGINAL, broken, broken, broken, line=2) == 0
     assert (fix.repo / "a.py").read_text() == ORIGINAL
 
 
+def test_fix_can_add_a_standard_library_import(fix):
+    good = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+
+    assert fix(ORIGINAL, good, line=2) == 1
+    assert (fix.repo / "a.py").read_text() == good
+
+
 def test_rejected_fix_can_succeed_on_retry(fix):
-    broken = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+    broken = "import requests\n\ndef f(p):\n    return requests.get(p)\n"
     good = "def f(p):\n    return p.strip()\n"
 
     assert fix(ORIGINAL, broken, good, line=2) == 1
-    assert "without new imports" in fix.llm.call_args.kwargs["user_prompt"]
+    assert "A new import must be" in fix.llm.call_args.kwargs["user_prompt"]
     assert (fix.repo / "a.py").read_text() == good
 
 
@@ -649,9 +656,9 @@ def test_review_reads_from_local_clone(review, tmp_path, monkeypatch):
     monkeypatch.setattr(
         reviewer, "has_commit", lambda repo, _: git_ops.has_commit(repo, sha)
     )
-    read, listing = git_ops.read_file_at, git_ops.list_python_files_at
+    read, listing = git_ops.read_file_at, git_ops.list_source_files_at
     monkeypatch.setattr(reviewer, "read_file_at", lambda r, _, p: read(r, sha, p))
-    monkeypatch.setattr(reviewer, "list_python_files_at", lambda r, _: listing(r, sha))
+    monkeypatch.setattr(reviewer, "list_source_files_at", lambda r, _: listing(r, sha))
 
     review([changed("a.py")], fetch=fail, tree=fail, repo_path=tmp_path)
 
@@ -1507,3 +1514,22 @@ def test_same_line_found_from_two_files_is_reported_once(
 
     assert [c.body for c in result.comments] == bodies
     assert result.approve is False
+
+
+# Secrets
+
+
+def test_secret_in_the_diff_is_hidden_and_named_in_the_summary(review):
+    secret = "ghp_" + "a1B2" * 9
+    result = review([changed("a.js", patch=f"@@ -1 +1,2 @@\n a\n+t = '{secret}'")])
+
+    assert secret not in review.prompts[0]
+    assert "HIDDEN GitHub token" in review.prompts[0]
+    assert "look like secrets" in result.summary
+    assert "`a.js`" in result.summary
+    assert secret not in result.summary
+    assert result.approve is True
+
+
+def test_summary_does_not_mention_secrets_without_any(review):
+    assert "secrets" not in review([changed("a.js")]).summary

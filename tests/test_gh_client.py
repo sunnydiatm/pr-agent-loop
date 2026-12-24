@@ -6,6 +6,47 @@ import pytest
 from src.pr_agent import gh_client
 
 
+@pytest.fixture(autouse=True)
+def default_api_url(monkeypatch):
+    # GitHub Actions sets this, so tests must not depend on it.
+    monkeypatch.delenv("GITHUB_API_URL", raising=False)
+
+
+@pytest.mark.parametrize(
+    ("api", "graphql"),
+    [
+        ("", "https://api.github.com/graphql"),
+        ("https://api.github.com/", "https://api.github.com/graphql"),
+        (
+            "https://github.example.com/api/v3",
+            "https://github.example.com/api/graphql",
+        ),
+        ("https://api.example.ghe.com", "https://api.example.ghe.com/graphql"),
+    ],
+)
+def test_graphql_address_follows_the_api_address(monkeypatch, api, graphql):
+    monkeypatch.setenv("GITHUB_API_URL", api)
+
+    assert gh_client._graphql_url() == graphql
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://github.example.com/api/v3",
+        "https://github.example.com",
+        "https://user@github.example.com/api/v3",
+        "https://github.example.com/api/v3?x=1",
+        "github.example.com/api/v3",
+    ],
+)
+def test_unusable_api_address_is_rejected(monkeypatch, url):
+    monkeypatch.setenv("GITHUB_API_URL", url)
+
+    with pytest.raises(ValueError, match="GITHUB_API_URL"):
+        gh_client._api_url()
+
+
 def test_token_uses_github_token(monkeypatch):
     monkeypatch.setenv("GITHUB_TOKEN", "primary-token")
     monkeypatch.setenv("GH_TOKEN", "fallback-token")
@@ -33,8 +74,9 @@ def test_github_client_uses_token_and_timeout(monkeypatch):
 
     monkeypatch.setenv("GITHUB_TOKEN", "test-token")
 
-    def fake_github(token, timeout):
+    def fake_github(token, base_url, timeout):
         captured["token"] = token
+        captured["base_url"] = base_url
         captured["timeout"] = timeout
         return "fake-github"
 
@@ -45,6 +87,7 @@ def test_github_client_uses_token_and_timeout(monkeypatch):
     assert result == "fake-github"
     assert captured == {
         "token": "test-token",
+        "base_url": "https://api.github.com",
         "timeout": 30,
     }
 
@@ -70,7 +113,7 @@ def test_graphql_posts_expected_request(monkeypatch):
     )
 
     assert result == {"result": "success"}
-    assert captured["url"] == gh_client.GRAPHQL_URL
+    assert captured["url"] == "https://api.github.com/graphql"
     assert captured["headers"] == {
         "Authorization": "Bearer test-token",
         "Accept": "application/vnd.github+json",
@@ -707,7 +750,7 @@ def test_get_authenticated_user_login_rejects_empty_login(monkeypatch):
         gh_client.get_authenticated_user_login()
 
 
-def test_get_python_file_paths_returns_python_files(monkeypatch):
+def test_get_source_file_paths_returns_python_files(monkeypatch):
     tree = Mock()
     tree.truncated = False
     tree.tree = [
@@ -726,7 +769,7 @@ def test_get_python_file_paths_returns_python_files(monkeypatch):
 
     monkeypatch.setattr(gh_client, "_github", lambda: github)
 
-    result = gh_client.get_python_file_paths(
+    result = gh_client.get_source_file_paths(
         "owner",
         "repo",
         "abc123",
@@ -743,7 +786,7 @@ def test_get_python_file_paths_returns_python_files(monkeypatch):
     )
 
 
-def test_get_python_file_paths_rejects_truncated_tree(monkeypatch):
+def test_get_source_file_paths_rejects_truncated_tree(monkeypatch):
     tree = Mock()
     tree.truncated = True
     tree.tree = []
@@ -757,7 +800,7 @@ def test_get_python_file_paths_rejects_truncated_tree(monkeypatch):
     monkeypatch.setattr(gh_client, "_github", lambda: github)
 
     with pytest.raises(RuntimeError, match="truncated"):
-        gh_client.get_python_file_paths(
+        gh_client.get_source_file_paths(
             "owner",
             "repo",
             "abc123",

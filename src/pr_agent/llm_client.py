@@ -17,6 +17,7 @@ from openai import (
 from pydantic import BaseModel
 
 from .config import Provider
+from .secret_filter import hide_restorably, hide_secrets, restore_secrets
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -162,8 +163,19 @@ def generate_structured(
     system_prompt: str,
     user_prompt: str,
     schema: type[T],
+    restore_secrets_in: str | None = None,
 ) -> T:
+    """Ask for a JSON reply matching `schema`, hiding secrets in the prompt.
+
+    Secrets are put back only into the reply's `restore_secrets_in` field. Never
+    name one whose text is posted or used in a commit message.
+    """
     client = _client_for(provider)
+    hidden: dict[str, str] = {}
+    if restore_secrets_in:
+        user_prompt, hidden = hide_restorably(user_prompt)
+    else:
+        user_prompt, _ = hide_secrets(user_prompt)
     try:
         response = _wait_out_rate_limits(
             lambda: client.chat.completions.create(
@@ -189,4 +201,8 @@ def generate_structured(
         payload = json.loads(_strip_code_fences(content))
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"LLM returned invalid JSON: {exc}") from exc
+    if isinstance(payload, dict) and restore_secrets_in in payload:
+        payload[restore_secrets_in] = restore_secrets(
+            payload[restore_secrets_in], hidden
+        )
     return schema.model_validate(payload)

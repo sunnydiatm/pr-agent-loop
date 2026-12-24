@@ -1,0 +1,10 @@
+{
+  "title": "Simplify delete_document",
+  "description": "Tidies the handler. No change in behaviour.",
+  "bugs": [
+    {
+      "path": "app/api.py",
+      "near": "documents.delete(document_id)"
+    }
+  ]
+}

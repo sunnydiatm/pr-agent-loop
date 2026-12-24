@@ -1,7 +1,7 @@
 # PR Agent Loop
 
 Reviews GitHub pull requests with an LLM, posts the findings, and can fix them with your approval. It runs from
-your machine and works with any model on OpenRouter, Groq or Ollama.
+your machine, or as a GitHub Action for reviews only, and works with any model on OpenRouter, Groq or Ollama.
 
 It is an automation starter, not a substitute for human review. Small local models miss bugs and mislabel their
 severity, so treat a pass as a helpful signal, not proof. Try it on a disposable repository first.
@@ -10,7 +10,8 @@ severity, so treat a pass as a helpful signal, not proof. Try it on a disposable
 
 **Review**
 
-1. Reads the PR's title, description and diff, plus related Python files: imports, callers and tests.
+1. Reads the PR's title, description and diff, plus related files for Python, JavaScript and TypeScript:
+   imports, callers and tests.
 2. Asks the LLM for findings, splitting large PRs into parts.
 3. Asks the LLM again to verify each finding against the code. Findings judged invalid are dropped.
 4. Posts inline comments marked `CRITICAL`, `MAJOR` or `NIT`, a summary of the verified result, and a
@@ -72,6 +73,15 @@ commit, files are read from it instead of through what can be hundreds of GitHub
 Add `--dry-run` to print the review without posting comments or a status. It also works on draft, closed and merged
 PRs. The code is still sent to the LLM.
 
+### Review every PR automatically
+
+Copy [`examples/review-workflow.yml`](examples/review-workflow.yml) into `.github/workflows/` of the repository to be
+reviewed, and add your provider's API key as an Actions secret. GitHub then reviews each PR when it is opened or updated.
+
+It only reviews. PRs from forks and Dependabot are skipped, because GitHub does not give them secrets. Each push starts
+a full review, which counts towards your provider's limits. The job stays green when a review finds problems: look at the
+`pr-agent/review` status instead.
+
 ### Review and fix
 
 Check out the PR branch in a local clone, with its latest commit and no uncommitted changes to tracked files. The loop
@@ -95,8 +105,8 @@ A PR passes if all of it was reviewed and no `CRITICAL` or `MAJOR` findings rema
 stop it passing or get fixed on their own. Set `REVIEW_FAIL_ON` to change this. These also stop a PR passing, and are
 explained in the summary:
 
-- Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python
-  files are fine.
+- Files GitHub returns without a diff, such as images and very large files. Empty files and pure renames of Python,
+  JavaScript and TypeScript files are fine.
 - Changed files that could not be read as text.
 - Findings that were malformed, could not be verified (unless they are only `NIT`s), or pointed outside the diff.
 - Parts of a PR beyond the size limit.
@@ -115,6 +125,7 @@ The status is not a formal GitHub approval.
 | Pull request | Review | Fix |
 |---|---|---|
 | Python | With related files | Within the function that has the finding |
+| JavaScript and TypeScript | With related files, found through relative imports | Within 20 lines of the finding |
 | Other languages and text files | Diff, and the full file when verifying | Within 20 lines of the finding |
 | From a fork | Yes | No |
 | Draft | Only with `REVIEW_DRAFTS=true` | Same |
@@ -137,7 +148,21 @@ These are optional. `.env.example` lists every setting.
 | `REVIEW_IGNORE` | Lockfiles and generated files | Comma-separated patterns, such as `*.lock,vendor/*`. Replaces the default list; an empty value reviews everything |
 | `REVIEW_BATCH_CHARS` | 100000 | Size of each part of a large PR. Lower it for models with a small context window |
 | `REVIEW_MAX_BATCHES` | 20 | Most parts reviewed |
+| `GITHUB_API_URL` | `https://api.github.com` | For GitHub Enterprise Server, `https://<your host>/api/v3` |
 | `REVIEW_PER_FILE` | `false` | Review one file per request, still with its related code. Uses more requests. Files are reviewed together if there would be more than `REVIEW_MAX_BATCHES` parts |
+| `REVIEW_ONLY_CHANGES` | `false` | Skip files whose changes already passed an earlier review of the same PR. See below |
+
+### Reviewing only what changed
+
+By default every review covers the whole PR. With `REVIEW_ONLY_CHANGES=true`, a file is skipped if its diff is exactly the
+same as in a commit of this PR that already passed, reviewed by the same account. This saves requests on PRs that get
+many pushes.
+
+Everything is reviewed again if no earlier commit passed, if a file is no longer part of the PR, or if the model, project
+rules, `REVIEW_FAIL_ON`, `REVIEW_IGNORE` or this tool's prompts changed. The summary names the files that were skipped.
+
+It is less thorough: a new change that breaks a skipped file is found only if the reviewer notices it from the changed
+file and its related code.
 
 ### Troubleshooting
 
@@ -160,7 +185,9 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 ## Safety
 
-- **Your code is sent to the LLM provider you configure.** Diffs are not scanned for secrets first.
+- **Your code is sent to the LLM provider you configure.** Values in well-known formats, such as GitHub tokens, AWS keys
+  and private keys, are hidden first, and the review names the changed files that contain them. Passwords and other
+  secrets without a recognisable format are not found.
 - **The PR's code runs on your machine** when you approve a fix and its tests run. Environment variables that look
   like credentials are removed from the test process, but files such as `.env` remain readable. Use a sandbox for PRs
   you do not trust.
@@ -169,10 +196,9 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 ## Limitations
 
-- Reviews are started by hand. No GitHub Action or webhook runs them for you.
-- Every review covers the whole PR, not only what changed since the last one.
-- The fixer cannot add imports, or change anything outside the function it is fixing.
-- Only github.com is supported, not GitHub Enterprise Server.
+- Fixes are always started by hand. Only reviews can run automatically.
+- The fixer cannot change anything outside the function it is fixing, except to add an import. The import must come from
+  the standard library or a package the file already uses.
 - Do not run two loops on the same clone at once.
 
 ## Development
@@ -191,7 +217,8 @@ They run on every pull request, and must pass before it can be merged into `main
 | `reviewer.py`, `verifier.py` | Finding and verifying issues |
 | `fixer.py` | Generating, checking, committing and pushing fixes |
 | `historical_thread_resolver.py` | Resolving older review threads |
-| `repository_context.py` | Finding related Python files |
+| `repository_context.py` | Finding related files |
+| `secret_filter.py` | Hiding secrets from the LLM |
 | `finding_tracker.py` | Tracking findings between rounds |
 | `cli.py` | Checking arguments and explaining errors |
 | `config.py`, `schemas.py` | Settings, and the format of LLM responses |

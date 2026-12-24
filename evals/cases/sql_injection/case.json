@@ -1,0 +1,10 @@
+{
+  "title": "Search users by name",
+  "description": "Adds a search used by the public search box.",
+  "bugs": [
+    {
+      "path": "app/users.py",
+      "near": "query = f"
+    }
+  ]
+}

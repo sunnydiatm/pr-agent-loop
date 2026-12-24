@@ -2,14 +2,22 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from github import Github, GithubException
 
-GRAPHQL_URL = "https://api.github.com/graphql"
+from .repository_context import is_source_file
+
+DEFAULT_API_URL = "https://api.github.com"
 
 # Git's well-known object ID for a zero-byte file.
 EMPTY_BLOB_SHA = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+
+STATUS_CONTEXT = "pr-agent/review"
+
+# Reviewed commits to check when looking for one that passed.
+MAX_PASSED_LOOKUPS = 5
 
 
 class RepositoryTreeTruncatedError(RuntimeError):
@@ -23,8 +31,38 @@ def _token() -> str:
     return token
 
 
+def _api_url() -> str:
+    """Return the REST address, which GitHub Actions sets by itself.
+
+    The token is sent there, so refuse anything that is not clearly an API.
+    """
+    url = (os.getenv("GITHUB_API_URL") or DEFAULT_API_URL).strip().rstrip("/")
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or not parts.hostname
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or not (
+            parts.path == "/api/v3"
+            or (parts.path == "" and parts.hostname.startswith("api."))
+        )
+    ):
+        raise ValueError(
+            "GITHUB_API_URL must look like https://github.example.com/api/v3 "
+            f"for GitHub Enterprise Server, or be {DEFAULT_API_URL}"
+        )
+    return url
+
+
+def _graphql_url() -> str:
+    # Enterprise Server uses /api/v3 for REST but /api/graphql for GraphQL.
+    return _api_url().removesuffix("/v3") + "/graphql"
+
+
 def _github() -> Github:
-    return Github(_token(), timeout=30)
+    return Github(_token(), base_url=_api_url(), timeout=30)
 
 
 def get_authenticated_user_login() -> str:
@@ -41,9 +79,14 @@ def get_authenticated_user_login() -> str:
     return login
 
 
+def normalize_login(login: str) -> str:
+    """GitHub reports the same app both as "name" and as "name[bot]"."""
+    return login.casefold().removesuffix("[bot]")
+
+
 def _graphql(query: str, variables: dict[str, Any]) -> dict[str, Any]:
     response = requests.post(
-        GRAPHQL_URL,
+        _graphql_url(),
         headers={"Authorization": f"Bearer {_token()}", "Accept": "application/vnd.github+json"},
         json={"query": query, "variables": variables},
         timeout=30,
@@ -125,12 +168,12 @@ def get_file_contents(
     return content.decoded_content.decode("utf-8")
 
 
-def get_python_file_paths(
+def get_source_file_paths(
     owner: str,
     repo_name: str,
     ref: str,
 ) -> list[str]:
-    """Return Python file paths from a commit's complete Git tree."""
+    """Return Python, JavaScript and TypeScript paths from a commit's complete Git tree."""
 
     repository = _github().get_repo(f"{owner}/{repo_name}")
     tree = repository.get_git_tree(ref, recursive=True)
@@ -145,8 +188,7 @@ def get_python_file_paths(
         item.path
         for item in tree.tree
         if item.type == "blob"
-        and item.path.endswith(".py")
-        and not item.path.startswith(".")
+        and is_source_file(item.path)
     ]
 
 
@@ -198,8 +240,63 @@ def set_commit_status(
     _github().get_repo(f"{owner}/{repo_name}").get_commit(sha).create_status(
         state="success" if passed else "failure",
         description=description[:140],  # GitHub's limit
-        context="pr-agent/review",
+        context=STATUS_CONTEXT,
     )
+
+
+def find_passed_commit(
+    owner: str, repo_name: str, pr_number: int, marker: str
+) -> str | None:
+    """Return the latest commit that this account reviewed and passed.
+
+    Its status must end with `marker`, which identifies the review's settings.
+    """
+    login = normalize_login(get_authenticated_user_login())
+
+    def is_own(user: Any) -> bool:
+        return user is not None and normalize_login(user.login) == login
+
+    repository = _github().get_repo(f"{owner}/{repo_name}")
+    reviews = repository.get_pull(pr_number).get_reviews()
+    # Oldest first, so the last mention of a commit is the one that counts.
+    commits = [
+        review.commit_id
+        for review in reviews
+        if review.commit_id and is_own(review.user)
+    ]
+
+    for sha in list(dict.fromkeys(reversed(commits)))[:MAX_PASSED_LOOKUPS]:
+        # Newest first. Only the current status of a commit matters.
+        status = next(
+            (
+                item
+                for item in repository.get_commit(sha).get_statuses()
+                if item.context == STATUS_CONTEXT
+            ),
+            None,
+        )
+        if (
+            status is not None
+            and status.state == "success"
+            and is_own(status.creator)
+            and (status.description or "").endswith(marker)
+        ):
+            return sha
+
+    return None
+
+
+def get_patches_at(
+    owner: str, repo_name: str, base_sha: str, head_sha: str
+) -> dict[str, tuple[str, str]]:
+    """Return the status and patch of each file changed by an earlier commit."""
+    comparison = _github().get_repo(f"{owner}/{repo_name}").compare(
+        base_sha, head_sha
+    )
+    return {
+        item.filename: (item.status, item.patch or "")
+        for item in comparison.files
+    }
 
 
 def is_fork_pr(owner: str, repo_name: str, pr_number: int) -> bool:

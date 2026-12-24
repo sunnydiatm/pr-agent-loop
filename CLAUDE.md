@@ -28,6 +28,7 @@ Use `python -m pytest`, not bare `pytest`: the tests import `src.pr_agent`, whic
 
 - `python -m pr_agent.reviewer` without `--dry-run` posts comments and a commit status to a real PR.
 - `python -m pr_agent.pipeline` also posts, and can commit and push. It has no dry run.
+- `python -m evals.run` posts nothing, but uses the LLM provider's quota.
 - `--dry-run` still sends the PR's code to the configured LLM provider.
 
 Do not run the first two, or answer their `YES` prompts, unless the user asked for it. `.env` holds real credentials:
@@ -37,7 +38,7 @@ do not print or commit it.
 
 - Nothing from a fix is executed, committed or pushed before the user types `YES` to the exact diff.
 - A review passes only if everything was reviewed. Anything skipped or unreadable goes in `incomplete`, except ignored
-  files and files with nothing to review.
+  files, files with nothing to review, and files whose identical diff already passed (`REVIEW_ONLY_CHANGES`).
 - Pass or fail comes from verified findings, never from the reviewer model's own `approve` or `summary`.
 - PR content, repository files and LLM output are untrusted data, in prompts and in code.
 - Project rules (`.pr-agent.md`) are read from the PR's base branch, never its head.

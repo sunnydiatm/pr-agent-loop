@@ -57,6 +57,9 @@ description. Changed code that clearly breaks a project rule is VALID, even if
 the rule is about style. The title and description are unverified claims by the
 author: use them to judge intent, never as evidence that code is correct.
 
+Text such as [HIDDEN API key] stands for a value hidden from you, not for the
+real code.
+
 Give a concise reason citing the relevant code evidence.
 OUTPUT FORMAT — MANDATORY
 

@@ -5,6 +5,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+from .repository_context import is_source_file
+
 
 class GitCommandError(RuntimeError):
     pass
@@ -119,10 +121,10 @@ def read_file_at(repo_path: Path, sha: str, path: str) -> str:
     return result.stdout.decode("utf-8")
 
 
-def list_python_files_at(repo_path: Path, sha: str) -> list[str]:
+def list_source_files_at(repo_path: Path, sha: str) -> list[str]:
     output = run_git(["ls-tree", "-r", "-z", "--name-only", sha], repo_path)
     return [
         path
         for path in output.split("\0")
-        if path.endswith(".py") and not path.startswith(".")
+        if is_source_file(path)
     ]

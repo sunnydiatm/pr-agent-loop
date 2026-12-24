@@ -47,7 +47,7 @@ def mock_finding_verification(monkeypatch):
 
     monkeypatch.setattr(
         reviewer,
-        "get_python_file_paths",
+        "get_source_file_paths",
         lambda owner, repo_name, ref: [],
     )
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 import re
 import sys
@@ -17,22 +19,25 @@ from .config import _positive_int
 from .gh_client import (
     RepositoryTreeTruncatedError,
     fetch_unresolved_threads,
+    find_passed_commit,
     get_authenticated_user_login,
     get_file_contents,
+    get_patches_at,
     get_pr_details,
     get_pr_diff_summary,
     get_pr_head,
-    get_python_file_paths,
+    get_source_file_paths,
     post_review_comments,
     set_commit_status,
 )
-from .git_ops import has_commit, list_python_files_at, read_file_at
+from .git_ops import has_commit, list_source_files_at, read_file_at
 from .historical_thread_resolver import select_agent_authored_threads
 from .llm_client import generate_structured
 from .repository_context import (
     MAX_CONTEXT_CHARS,
     build_repository_context,
     format_repository_context,
+    is_source_file,
     is_test_path,
 )
 from .schemas import (
@@ -41,8 +46,9 @@ from .schemas import (
     LineCommentItem,
     ReviewResult,
 )
+from .secret_filter import hide_secrets
 from .utils.diff_utils import annotate_patch, changed_right_side_lines
-from .verifier import verify_findings
+from .verifier import VERIFIER_SYSTEM, verify_findings
 
 T = TypeVar("T")
 
@@ -64,6 +70,7 @@ NEARBY_LINES = 3
 RULES_FILE = ".pr-agent.md"
 MAX_RULES_CHARS = 10_000
 MAX_DESCRIPTION_CHARS = 4_000
+MAX_STATUS_CHARS = 140  # GitHub's limit for a commit status.
 
 # Machine-written files. REVIEW_IGNORE replaces this list.
 DEFAULT_IGNORED = (
@@ -143,6 +150,9 @@ still imports its old path. Report that on the deleted or renamed file.
 Reverse-dependency discovery is bounded and may be incomplete.
 Use supplied callers as evidence, but do not assume that every caller
 in the repository has been discovered.
+
+Text such as [HIDDEN API key] stands for a value that looks like a secret and was
+hidden from you. It is not a syntax error or a placeholder in the real code.
 
 Return JSON matching:
 {
@@ -375,9 +385,69 @@ def _review_background(details: dict[str, Any], rules: str) -> str:
     return "\n\n".join(sections) + "\n\nPULL REQUEST DIFF\n"
 
 
+def _settings_marker(
+    rules: str, failing: tuple[str, ...], provider: str, model: str
+) -> str:
+    """Identify everything besides the code that decides whether a PR passes."""
+    settings = json.dumps(
+        [
+            rules,
+            failing,
+            _ignore_patterns(),
+            provider,
+            model,
+            REVIEWER_SYSTEM,
+            VERIFIER_SYSTEM,
+        ]
+    )
+    return f"[{hashlib.sha256(settings.encode()).hexdigest()[:12]}]"
+
+
+def _already_passed(
+    owner: str,
+    repo_name: str,
+    pr_number: int,
+    base_sha: str,
+    files: list[dict[str, Any]],
+    marker: str,
+) -> tuple[str, set[str]]:
+    """Return a commit that passed, and the files whose diff is still the same.
+
+    Returns no files whenever a full review is needed.
+    """
+    try:
+        passed_sha = find_passed_commit(owner, repo_name, pr_number, marker)
+        if passed_sha is None:
+            return "", set()
+        earlier = get_patches_at(owner, repo_name, base_sha, passed_sha)
+    except Exception as exc:
+        print(f"Reviewing everything: could not read earlier reviews: {exc}")
+        return "", set()
+
+    # Undoing a file's change can break the files that relied on it.
+    if not earlier.keys() <= {item["filename"] for item in files}:
+        return "", set()
+
+    return passed_sha, {
+        item["filename"]
+        for item in files
+        # Without a patch there is nothing to compare.
+        if item.get("patch")
+        and earlier.get(item["filename"]) == (item["status"], item["patch"])
+    }
+
+
 def _publish_status(
-    owner: str, repo_name: str, head_sha: str, passed: bool, description: str
+    owner: str,
+    repo_name: str,
+    head_sha: str,
+    passed: bool,
+    description: str,
+    marker: str = "",
 ) -> None:
+    if passed and marker:
+        room = MAX_STATUS_CHARS - len(marker) - 1
+        description = f"{description[:room]} {marker}"
     try:
         set_commit_status(
             owner,
@@ -442,7 +512,22 @@ def run_review(
     incomplete: list[str] = []
     unpatched: list[str] = []
     ignored: list[str] = []
+    with_secrets: list[str] = []
     ignore_patterns = _ignore_patterns()
+
+    provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
+    model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
+
+    rules: str | None = None
+    marker = ""
+    passed_sha = ""
+    unchanged: set[str] = set()
+    if _enabled("REVIEW_ONLY_CHANGES"):
+        rules = _load_rules(owner, repo_name, details["base_sha"], repo_path)
+        marker = _settings_marker(rules, failing, provider, model)
+        passed_sha, unchanged = _already_passed(
+            owner, repo_name, pr_number, details["base_sha"], files, marker
+        )
 
     for item in files:
         path = item["filename"]
@@ -450,14 +535,22 @@ def run_review(
             ignored.append(path)
             continue
         patch = item.get("patch") or ""
+        if path in unchanged:
+            # Still a valid place for a finding caused by another file.
+            valid_lines[path] = changed_right_side_lines(patch)
+            continue
         previous = item.get("previous_filename")
         header = f"FILE: {path} ({item['status']})"
         if previous:
             header = f"FILE: {path} (renamed from {previous})"
 
         if patch:
-            parts.append((path, header, annotate_patch(patch)))
-        elif item.get("pure_rename") and path.endswith(".py"):
+            # Before splitting, so that no secret is cut in half and missed.
+            text, secrets = hide_secrets(annotate_patch(patch))
+            if secrets:
+                with_secrets.append(path)
+            parts.append((path, header, text))
+        elif item.get("pure_rename") and is_source_file(path):
             # Content is unchanged, but importers of the old path may break.
             parts.append((path, header, "(no content changes)"))
         else:
@@ -476,9 +569,19 @@ def run_review(
         f"Ignored, not reviewed: {_file_list(ignored)}" if ignored else ""
     )
 
+    unchanged_paths = sorted(unchanged.intersection(valid_lines))
+    unchanged_note = (
+        f"Not reviewed again, because their changes are the same as in "
+        f"{passed_sha[:7]}, which passed: {_file_list(unchanged_paths)}"
+        if unchanged_paths
+        else ""
+    )
+
     if not parts:
         summary = "No reviewable text diff was returned by GitHub."
-        if ignored:
+        if unchanged_note:
+            summary = f"Nothing new to review.\n\n{unchanged_note}"
+        elif ignored:
             incomplete.append(f"Nothing else to review. {ignored_note}")
         if incomplete:
             summary += "\n\n" + _incomplete_notice(incomplete)
@@ -494,11 +597,9 @@ def run_review(
                 "Nothing to review"
                 if result.approve
                 else "Could not be reviewed; needs a human review",
+                marker,
             )
         return result
-
-    provider = provider or os.getenv("REVIEWER_PROVIDER", "openrouter")
-    model = model or os.getenv("REVIEWER_MODEL", "openai/gpt-4o-mini")
 
     batches, truncated = _split_diff(
         parts, batch_chars, per_file=_enabled("REVIEW_PER_FILE")
@@ -526,15 +627,14 @@ def run_review(
         )
         batches = batches[:max_batches]
 
-    background = _review_background(
-        details,
-        _load_rules(owner, repo_name, details["base_sha"], repo_path),
-    )
+    if rules is None:
+        rules = _load_rules(owner, repo_name, details["base_sha"], repo_path)
+    background = _review_background(details, rules)
 
     use_clone = repo_path is not None and has_commit(repo_path, head_sha)
     unreadable: set[str] = set()
     fetched: dict[str, str] = {}
-    python_files: list[str] | None = None
+    source_paths: list[str] | None = None
 
     def fetch_text(
         owner: str, repo_name: str, path: str, ref: str
@@ -555,19 +655,19 @@ def run_review(
                 return None
         return fetched[path]
 
-    def list_python_files(owner: str, repo_name: str, ref: str) -> list[str]:
-        nonlocal python_files
-        if python_files is None:
+    def list_source_files(owner: str, repo_name: str, ref: str) -> list[str]:
+        nonlocal source_paths
+        if source_paths is None:
             try:
-                python_files = (
-                    list_python_files_at(repo_path, ref)
+                source_paths = (
+                    list_source_files_at(repo_path, ref)
                     if use_clone
-                    else get_python_file_paths(owner, repo_name, ref)
+                    else get_source_file_paths(owner, repo_name, ref)
                 )
             except RepositoryTreeTruncatedError as exc:
                 print(f"Skipping the search for callers: {exc}")
-                python_files = []
-        return python_files
+                source_paths = []
+        return source_paths
 
     results: list[ReviewResult] = []
     verified: list[LineCommentItem] = []
@@ -591,7 +691,7 @@ def run_review(
             [item for item in files if item["filename"] in batch_paths],
             head_sha,
             fetch_file=fetch_text,
-            list_python_files=list_python_files,
+            list_source_files=list_source_files,
             max_chars=min(MAX_CONTEXT_CHARS, batch_chars),
         )
 
@@ -764,6 +864,16 @@ def run_review(
     if incomplete:
         result.summary += "\n\n" + _incomplete_notice(incomplete)
 
+    if with_secrets:
+        result.summary += (
+            "\n\nThe diff contains values that look like secrets. They were "
+            "not sent to the LLM. Check that they are not real, and replace "
+            f"any that are: {_file_list(with_secrets)}"
+        )
+
+    if unchanged_note:
+        result.summary += f"\n\n{unchanged_note}"
+
     if ignored_note:
         result.summary += f"\n\n{ignored_note}"
 
@@ -853,7 +963,9 @@ def run_review(
         status = outcome
         if result.approve and ignored:
             status += f"; {len(ignored)} ignored file(s) not reviewed"
-        _publish_status(owner, repo_name, head_sha, result.approve, status)
+        _publish_status(
+            owner, repo_name, head_sha, result.approve, status, marker
+        )
 
     result._head_branch = head_branch
     result._head_sha = head_sha
