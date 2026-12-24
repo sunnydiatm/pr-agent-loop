@@ -18,6 +18,7 @@ review and does not replace it.
 - Large PRs, non-Python files, renames, deletions and fork PRs (review only)
 - Severity cut-off, ignore list and project rules
 - Dry run, readable errors and waiting out short rate limits
+- Letting fixes add safe imports
 - Hiding secrets from the LLM
 - GitHub Enterprise Server, through `GITHUB_API_URL`. Not yet tried against a real server
 - An example GitHub Actions workflow for reviews. Not yet run on a real PR
@@ -41,7 +42,6 @@ These were left open in PR descriptions. Check whether they have been done since
 starting one.
 
 - Review only what changed since the last review. Today every review covers the whole PR.
-- Let the fixer add imports. This would loosen a deliberate limit, so read [decisions.md](decisions.md) first.
 - Find related files for languages other than Python.
 - Measure review quality on a fixed set of PRs, so prompt and model changes can be compared.
 

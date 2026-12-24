@@ -455,18 +455,25 @@ ORIGINAL = "def f(p):\n    return p\n"
 
 
 def test_fix_that_needs_a_dropped_import_is_rejected(fix):
-    broken = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+    broken = "import requests\n\ndef f(p):\n    return requests.get(p)\n"
 
     assert fix(ORIGINAL, broken, broken, broken, line=2) == 0
     assert (fix.repo / "a.py").read_text() == ORIGINAL
 
 
+def test_fix_can_add_a_standard_library_import(fix):
+    good = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+
+    assert fix(ORIGINAL, good, line=2) == 1
+    assert (fix.repo / "a.py").read_text() == good
+
+
 def test_rejected_fix_can_succeed_on_retry(fix):
-    broken = "import os\n\ndef f(p):\n    return os.path.abspath(p)\n"
+    broken = "import requests\n\ndef f(p):\n    return requests.get(p)\n"
     good = "def f(p):\n    return p.strip()\n"
 
     assert fix(ORIGINAL, broken, good, line=2) == 1
-    assert "without new imports" in fix.llm.call_args.kwargs["user_prompt"]
+    assert "A new import must be" in fix.llm.call_args.kwargs["user_prompt"]
     assert (fix.repo / "a.py").read_text() == good
 
 

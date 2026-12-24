@@ -50,7 +50,12 @@ text is kept because it might be a different one. (#7)
 ## Fixing
 
 **A fix may change the whole function.** Reviewers often comment a line or two from the bug, so limiting edits to the
-commented statement rejected correct fixes. New imports and other functions are still refused. (#3)
+commented statement rejected correct fixes. Other functions are still refused. (#3) New imports were
+refused too, until the next entry.
+
+**A fix may add an import, within limits.** Correct fixes were rejected for needing one, such as `import re`. It must be
+from the standard library or a package the file already uses, so the LLM cannot bring in an unknown package. It must also
+be used and not replace an existing name, so code outside the fix behaves as before.
 
 **Each finding is attempted once per run.** One that returns after a fix goes to a human, to avoid an unproductive loop.
 

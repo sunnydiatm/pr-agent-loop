@@ -183,7 +183,8 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 - Fixes are always started by hand. Only reviews can run automatically.
 - Every review covers the whole PR, not only what changed since the last one.
-- The fixer cannot add imports, or change anything outside the function it is fixing.
+- The fixer cannot change anything outside the function it is fixing, except to add an import. The import must come from
+  the standard library or a package the file already uses.
 - Do not run two loops on the same clone at once.
 
 ## Development

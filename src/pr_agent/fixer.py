@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import difflib
 import os
 import stat
 import subprocess
+import symtable
+import sys
 import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -63,7 +66,9 @@ PATH RULES:
 CODE QUALITY:
 - Preserve existing functionality unless a finding requires changing it.
 - Use accurate type annotations consistent with the existing code.
-- Do not add unnecessary imports.
+- Do not add unnecessary imports. If a fix needs one, add it on its own line
+  among the imports at the top of the file, without editing existing imports.
+  Only import from the standard library, or from packages the file already uses.
 - Keep commit_message under 100 characters.
 - Ensure generated Python code is syntactically valid.
 - Do not include Markdown fences.
@@ -522,7 +527,114 @@ def _finding_ranges(
     return ranges, errors
 
 
+def _imported_packages(node: ast.stmt) -> set[str]:
+    """Return the top-level packages an import statement loads."""
+    if isinstance(node, ast.Import):
+        return {alias.name.split(".")[0] for alias in node.names}
+    if isinstance(node, ast.ImportFrom):
+        module = node.module or ""
+        # Relative imports only count as known if the same module is used.
+        return {"." * node.level + module if node.level else module.split(".")[0]}
+    return set()
+
+
+def _is_import_insertion(
+    original: str,
+    updated: str,
+    start_index: int,
+    end_index: int,
+    original_tree: ast.AST,
+) -> bool:
+    """Allow only new top-of-file imports that cannot affect other code."""
+
+    try:
+        updated_tree = ast.parse(updated)
+        table = symtable.symtable(original, "<original>", "exec")
+    except SyntaxError:
+        return False
+
+    # The leading docstring and imports. Anything after them is not the top.
+    header: list[ast.stmt] = []
+    for index, node in enumerate(updated_tree.body):
+        is_docstring = (
+            index == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, str)
+        )
+        if not is_docstring and not isinstance(node, (ast.Import, ast.ImportFrom)):
+            break
+        header.append(node)
+
+    added = [
+        node for node in header if start_index < node.lineno <= end_index
+    ]
+    covered = {
+        number
+        for node in added
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for number in range(node.lineno, node.end_lineno + 1)
+    }
+    inserted = {
+        number
+        for number, line in enumerate(updated.splitlines(), start=1)
+        if start_index < number <= end_index and line.strip()
+    }
+
+    # Nothing but whole import statements: no comments or other code.
+    if not covered or covered != inserted:
+        return False
+
+    # Several statements on one line would hide the later ones.
+    if any(
+        node.lineno in covered and node not in added
+        for node in updated_tree.body
+    ):
+        return False
+
+    last_added = max(node.lineno for node in added)
+    if any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and (node in added or node.lineno > last_added)
+        for node in header
+    ):
+        return False
+
+    known = {
+        package
+        for node in ast.walk(original_tree)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for package in _imported_packages(node)
+    }
+    packages = {package for node in added for package in _imported_packages(node)}
+    if not packages <= known | sys.stdlib_module_names:
+        return False
+
+    names = [
+        alias.asname or alias.name.split(".")[0]
+        for node in added
+        for alias in node.names
+    ]
+    # Rebinding a name would change what code elsewhere in the file does.
+    taken = set(dir(builtins)) | {
+        symbol.get_name()
+        for symbol in table.get_symbols()
+        if symbol.is_assigned() or symbol.is_imported()
+    }
+    used = {
+        node.id for node in ast.walk(updated_tree) if isinstance(node, ast.Name)
+    }
+    return (
+        "*" not in names
+        and len(names) == len(set(names))
+        and taken.isdisjoint(names)
+        and used.issuperset(names)
+    )
+
+
 def _insertion_in_scope(
+    original: str,
     updated: str,
     index: int,
     start_index: int,
@@ -530,10 +642,15 @@ def _insertion_in_scope(
     original_tree: ast.AST,
     allowed_ranges: list[tuple[int, int]],
 ) -> bool:
-    """Allow insertions inside the finding statement, or a guard before it."""
+    """Allow insertions in the finding's code, a guard before it, or imports."""
 
     # Strictly between the statement's first and last line.
     if any(start <= index < end for start, end in allowed_ranges):
+        return True
+
+    if _is_import_insertion(
+        original, updated, start_index, end_index, original_tree
+    ):
         return True
 
     return any(
@@ -685,7 +802,7 @@ def _reconstruct_scoped_plan(
 
             if tag == "insert":
                 in_scope = _insertion_in_scope(
-                    generated, i1, j1, j2, tree, allowed_ranges
+                    original, generated, i1, j1, j2, tree, allowed_ranges
                 )
 
             else:
@@ -729,7 +846,10 @@ def _reconstruct_scoped_plan(
                     f"{', '.join(map(str, dropped_lines))} are outside the "
                     "function or statement containing the finding, and the "
                     "fix may not work without them. Fix the finding within "
-                    "it, without new imports or helpers"
+                    "it, without new helpers. A new import must be on its own "
+                    "line among the imports at the top, be used by the fix, "
+                    "and come from the standard library or a package the file "
+                    "already imports"
                 )
                 continue
 
@@ -821,7 +941,7 @@ def _change_scope_errors(
 
             if tag == "insert":
                 in_scope = _insertion_in_scope(
-                    updated, i1, j1, j2, tree, allowed_ranges
+                    original, updated, i1, j1, j2, tree, allowed_ranges
                 )
 
             else:

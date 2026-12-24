@@ -108,6 +108,7 @@ counts as new.
 4. **Limit the scope:**
    - Python: edits must be inside the innermost function containing the finding, or the smallest statement outside
      functions. A guard clause just before it is allowed.
+     So is a new import at the top of the file, if `_is_import_insertion` finds that it cannot affect other code.
    - Other files: edits must be within 20 lines of a finding, or the plan is rejected.
    - Out-of-scope Python edits are discarded if they do not change behaviour. Otherwise the plan is rejected, because
      the rest may depend on them.
