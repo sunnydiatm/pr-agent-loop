@@ -1,7 +1,7 @@
 # PR Agent Loop
 
 Reviews GitHub pull requests with an LLM, posts the findings, and can fix them with your approval. It runs from
-your machine and works with any model on OpenRouter, Groq or Ollama.
+your machine, or as a GitHub Action for reviews only, and works with any model on OpenRouter, Groq or Ollama.
 
 It is an automation starter, not a substitute for human review. Small local models miss bugs and mislabel their
 severity, so treat a pass as a helpful signal, not proof. Try it on a disposable repository first.
@@ -71,6 +71,15 @@ commit, files are read from it instead of through what can be hundreds of GitHub
 
 Add `--dry-run` to print the review without posting comments or a status. It also works on draft, closed and merged
 PRs. The code is still sent to the LLM.
+
+### Review every PR automatically
+
+Copy [`examples/review-workflow.yml`](examples/review-workflow.yml) into `.github/workflows/` of the repository to be
+reviewed, and add your provider's API key as an Actions secret. GitHub then reviews each PR when it is opened or updated.
+
+It only reviews. PRs from forks and Dependabot are skipped, because GitHub does not give them secrets. Each push starts
+a full review, which counts towards your provider's limits. The job stays green when a review finds problems: look at the
+`pr-agent/review` status instead.
 
 ### Review and fix
 
@@ -172,7 +181,7 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 ## Limitations
 
-- Reviews are started by hand. No GitHub Action or webhook runs them for you.
+- Fixes are always started by hand. Only reviews can run automatically.
 - Every review covers the whole PR, not only what changed since the last one.
 - The fixer cannot add imports, or change anything outside the function it is fixing.
 - Do not run two loops on the same clone at once.

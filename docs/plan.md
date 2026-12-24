@@ -20,6 +20,7 @@ review and does not replace it.
 - Dry run, readable errors and waiting out short rate limits
 - Hiding secrets from the LLM
 - GitHub Enterprise Server, through `GITHUB_API_URL`. Not yet tried against a real server
+- An example GitHub Actions workflow for reviews. Not yet run on a real PR
 - Tests and Ruff on every PR
 
 ## In progress
@@ -39,8 +40,6 @@ These were left open in PR descriptions. Check whether they have been done since
 **Not agreed or prioritised.** These come from the README's limitations and gaps seen in the code. Ask the user before
 starting one.
 
-- Run reviews automatically, from a GitHub Action or webhook. Fixes need someone to type `YES`, so this suits reviews
-  only.
 - Review only what changed since the last review. Today every review covers the whole PR.
 - Let the fixer add imports. This would loosen a deliberate limit, so read [decisions.md](decisions.md) first.
 - Find related files for languages other than Python.

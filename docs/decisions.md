@@ -23,6 +23,9 @@ something unchecked. Ignored files are the exception, and are listed. (`7e45711`
 from names like `password` would hide ordinary code. A match does not fail the PR, since test data often looks like a
 secret, but the summary names the file.
 
+**Automatic reviews are an example workflow that never runs fixes.** Fixes need a person to type `YES`. The workflow uses
+`pull_request`, not `pull_request_target`, and never checks out the PR, so a fork's code cannot reach the secrets.
+
 ## Review quality
 
 **Findings are verified by a second LLM call.** The verifier treats each one as a claim to check against the code, and
