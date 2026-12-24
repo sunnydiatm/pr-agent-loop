@@ -3,11 +3,12 @@ import pytest
 
 from src.pr_agent import reviewer
 from src.pr_agent.schemas import (
-    FindingVerificationResult,
     FindingVerdict,
+    FindingVerificationResult,
     LineCommentItem,
     ReviewResult,
 )
+
 
 class FakeNotFoundError(Exception):
     status = 404

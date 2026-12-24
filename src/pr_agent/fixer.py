@@ -1,13 +1,12 @@
 
 from __future__ import annotations
 
-import stat
 import ast
-import os
-import tempfile
-import subprocess
 import difflib
-
+import os
+import stat
+import subprocess
+import tempfile
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -21,8 +20,6 @@ from .git_ops import ensure_clean_worktree, ensure_repository, run_git
 from .historical_thread_resolver import _REVIEW_COMMENT_PATTERN
 from .llm_client import generate_structured
 from .schemas import FixResult, LineCommentItem
-
-
 
 FIXER_SYSTEM = """
 You are a careful senior software engineer applying narrowly scoped

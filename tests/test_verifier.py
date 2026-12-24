@@ -2,16 +2,15 @@
 import json
 
 import pytest
-
 from pydantic import ValidationError
 
 from src.pr_agent import verifier
-from src.pr_agent.verifier import RawVerificationResponse
 from src.pr_agent.schemas import (
-    FindingVerificationResult,
     FindingVerdict,
+    FindingVerificationResult,
     LineCommentItem,
 )
+from src.pr_agent.verifier import RawVerificationResponse
 
 
 @pytest.fixture

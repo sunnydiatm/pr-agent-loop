@@ -2,6 +2,7 @@ import pytest
 
 from src.pr_agent.repository_context import build_repository_context
 
+
 class FakeNotFoundError(Exception):
     status = 404
 

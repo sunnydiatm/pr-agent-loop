@@ -11,7 +11,6 @@ from .schemas import (
     LineCommentItem,
 )
 
-
 VERIFIER_SYSTEM = """
 You are an independent senior software engineer verifying proposed
 code-review findings.

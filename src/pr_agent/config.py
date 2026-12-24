@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-import os
 import json
-
+import os
 from dataclasses import dataclass
 from typing import Literal
 
@@ -61,7 +60,7 @@ class Settings:
     fixer_test_command: tuple[str, ...] | None
 
     @classmethod
-    def from_env(cls) -> "Settings":
+    def from_env(cls) -> Settings:
         reviewer_provider = os.getenv("REVIEWER_PROVIDER", "openrouter").lower()
         fixer_provider = os.getenv("FIXER_PROVIDER", "ollama").lower()
         valid = {"openrouter", "groq", "ollama"}

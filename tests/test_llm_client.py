@@ -3,13 +3,10 @@ import json
 from types import SimpleNamespace
 
 import pytest
-
 from pydantic import ValidationError
 
-from src.pr_agent.schemas import FindingVerificationResult
-
 from src.pr_agent import llm_client
-from src.pr_agent.schemas import ReviewResult
+from src.pr_agent.schemas import FindingVerificationResult, ReviewResult
 
 
 def test_client_for_openrouter(monkeypatch):

@@ -4,11 +4,11 @@ from pydantic import ValidationError
 
 from src.pr_agent.schemas import (
     FilePatch,
+    FindingVerdict,
+    FindingVerificationResult,
     FixResult,
     LineCommentItem,
     ReviewResult,
-    FindingVerdict,
-    FindingVerificationResult,
 )
 
 
