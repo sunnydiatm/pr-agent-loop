@@ -1,0 +1,10 @@
+{
+  "title": "Add report export",
+  "description": "Exports monthly reports as CSV, with a cache and a command.",
+  "bugs": [
+    {
+      "path": "report/cache.py",
+      "near": "if month not in _cache:"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "title": "Check stock before ordering",
+  "description": "Orders are refused when the item is out of stock.",
+  "bugs": [
+    {
+      "path": "src/orders.js",
+      "near": "if (!inStock("
+    }
+  ]
+}
