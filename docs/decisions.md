@@ -19,6 +19,10 @@ something unchecked. Ignored files are the exception, and are listed. (`7e45711`
 
 **A fix is rejected if it relies on discarded edits.** Keeping half of a change could leave broken code. (`7e45711`)
 
+**Secrets are hidden, not used to stop a review.** Only formats recognisable by themselves are hidden, because guessing
+from names like `password` would hide ordinary code. A match does not fail the PR, since test data often looks like a
+secret, but the summary names the file.
+
 ## Review quality
 
 **Findings are verified by a second LLM call.** The verifier treats each one as a claim to check against the code, and

@@ -41,6 +41,7 @@ All are in `src/pr_agent/`.
 | `repository_context.py` | Finds related Python files, and recognises test paths |
 | `finding_tracker.py` | Tracks findings between rounds, in memory only |
 | `llm_client.py` | `generate_structured`: the only place that calls an LLM. Rate-limit waits and error messages |
+| `secret_filter.py` | Finds values that look like credentials, hides them and restores them |
 | `gh_client.py` | GitHub access: PyGithub for REST, `requests` for GraphQL review threads |
 | `git_ops.py` | Git commands and checks on the local clone |
 | `schemas.py` | Pydantic models for LLM replies, and `SEVERITIES` |
@@ -130,6 +131,8 @@ fixer. Change them together, and keep recognising the old format.
 ## LLM replies and errors
 
 - `generate_structured` asks for a JSON object and validates it against a Pydantic model.
+- Secrets are hidden from every prompt here. The review also hides them in the diff before splitting it, so none is cut in
+  half. Only the fixer's `file_patches` get the real values back; an unknown placeholder makes the reply unusable.
 - `RuntimeError` and `ValueError` mean an unusable reply. Pydantic's `ValidationError` is a `ValueError`. The reviewer
   and verifier try twice and the fixer three times. The thread resolver treats failures as `UNCERTAIN`.
 - `LLMServiceError` means the provider could not answer. The reviewer, verifier and fixer do not retry it.

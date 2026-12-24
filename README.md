@@ -160,7 +160,9 @@ It is read from the PR's base branch, so a PR cannot change the rules it is revi
 
 ## Safety
 
-- **Your code is sent to the LLM provider you configure.** Diffs are not scanned for secrets first.
+- **Your code is sent to the LLM provider you configure.** Values in well-known formats, such as GitHub tokens, AWS keys
+  and private keys, are hidden first, and the review names the changed files that contain them. Passwords and other
+  secrets without a recognisable format are not found.
 - **The PR's code runs on your machine** when you approve a fix and its tests run. Environment variables that look
   like credentials are removed from the test process, but files such as `.env` remain readable. Use a sandbox for PRs
   you do not trust.
@@ -192,6 +194,7 @@ They run on every pull request, and must pass before it can be merged into `main
 | `fixer.py` | Generating, checking, committing and pushing fixes |
 | `historical_thread_resolver.py` | Resolving older review threads |
 | `repository_context.py` | Finding related Python files |
+| `secret_filter.py` | Hiding secrets from the LLM |
 | `finding_tracker.py` | Tracking findings between rounds |
 | `cli.py` | Checking arguments and explaining errors |
 | `config.py`, `schemas.py` | Settings, and the format of LLM responses |

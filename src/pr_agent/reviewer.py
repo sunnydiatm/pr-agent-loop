@@ -41,6 +41,7 @@ from .schemas import (
     LineCommentItem,
     ReviewResult,
 )
+from .secret_filter import hide_secrets
 from .utils.diff_utils import annotate_patch, changed_right_side_lines
 from .verifier import verify_findings
 
@@ -143,6 +144,9 @@ still imports its old path. Report that on the deleted or renamed file.
 Reverse-dependency discovery is bounded and may be incomplete.
 Use supplied callers as evidence, but do not assume that every caller
 in the repository has been discovered.
+
+Text such as [HIDDEN API key] stands for a value that looks like a secret and was
+hidden from you. It is not a syntax error or a placeholder in the real code.
 
 Return JSON matching:
 {
@@ -442,6 +446,7 @@ def run_review(
     incomplete: list[str] = []
     unpatched: list[str] = []
     ignored: list[str] = []
+    with_secrets: list[str] = []
     ignore_patterns = _ignore_patterns()
 
     for item in files:
@@ -456,7 +461,11 @@ def run_review(
             header = f"FILE: {path} (renamed from {previous})"
 
         if patch:
-            parts.append((path, header, annotate_patch(patch)))
+            # Before splitting, so that no secret is cut in half and missed.
+            text, secrets = hide_secrets(annotate_patch(patch))
+            if secrets:
+                with_secrets.append(path)
+            parts.append((path, header, text))
         elif item.get("pure_rename") and path.endswith(".py"):
             # Content is unchanged, but importers of the old path may break.
             parts.append((path, header, "(no content changes)"))
@@ -763,6 +772,13 @@ def run_review(
 
     if incomplete:
         result.summary += "\n\n" + _incomplete_notice(incomplete)
+
+    if with_secrets:
+        result.summary += (
+            "\n\nThe diff contains values that look like secrets. They were "
+            "not sent to the LLM. Check that they are not real, and replace "
+            f"any that are: {_file_list(with_secrets)}"
+        )
 
     if ignored_note:
         result.summary += f"\n\n{ignored_note}"

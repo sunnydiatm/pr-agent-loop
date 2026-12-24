@@ -18,6 +18,7 @@ review and does not replace it.
 - Large PRs, non-Python files, renames, deletions and fork PRs (review only)
 - Severity cut-off, ignore list and project rules
 - Dry run, readable errors and waiting out short rate limits
+- Hiding secrets from the LLM
 - Tests and Ruff on every PR
 
 ## In progress
@@ -42,7 +43,6 @@ starting one.
 - Review only what changed since the last review. Today every review covers the whole PR.
 - Let the fixer add imports. This would loosen a deliberate limit, so read [decisions.md](decisions.md) first.
 - Find related files for languages other than Python.
-- Scan diffs for secrets before sending them to an LLM provider.
 - Support GitHub Enterprise Server.
 - Measure review quality on a fixed set of PRs, so prompt and model changes can be compared.
 

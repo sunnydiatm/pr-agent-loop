@@ -1507,3 +1507,22 @@ def test_same_line_found_from_two_files_is_reported_once(
 
     assert [c.body for c in result.comments] == bodies
     assert result.approve is False
+
+
+# Secrets
+
+
+def test_secret_in_the_diff_is_hidden_and_named_in_the_summary(review):
+    secret = "ghp_" + "a1B2" * 9
+    result = review([changed("a.js", patch=f"@@ -1 +1,2 @@\n a\n+t = '{secret}'")])
+
+    assert secret not in review.prompts[0]
+    assert "HIDDEN GitHub token" in review.prompts[0]
+    assert "look like secrets" in result.summary
+    assert "`a.js`" in result.summary
+    assert secret not in result.summary
+    assert result.approve is True
+
+
+def test_summary_does_not_mention_secrets_without_any(review):
+    assert "secrets" not in review([changed("a.js")]).summary
