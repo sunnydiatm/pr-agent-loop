@@ -38,7 +38,7 @@ jobs:
       # newer commit from the main branch.
       - run: >-
           python -m pip install
-          "git+https://github.com/sunnydiatm/pr-agent-loop@0fbaf8d246f67b0877caa5b6064f85640e4e8cd4"
+          "git+https://github.com/sunnydiatm/pr-agent-loop@8f138d7b08773e92b1ad2688c2b2fe7f14de97c1"
       - run: python -m pr_agent.reviewer --repo "$REPO" --pr "$PR"
         env:
           REPO: ${{ github.repository }}
